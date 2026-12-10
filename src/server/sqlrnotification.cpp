@@ -11,6 +11,10 @@
 
 #include <config.h>
 
+#ifdef _WIN32
+	#include <windows.h>
+#endif
+
 class sqlrnotificationprivate {
 	friend class sqlrnotification;
 	private:
@@ -178,7 +182,21 @@ bool sqlrnotification::sendNotification(sqlrlistener *sqlrl,
 
 		// wait for the command to finish
 		if (pid!=-1) {
+#ifndef _WIN32
 			process::wait(pid);
+#else
+			// setWaitForChildren(true) closes the spawn handle
+			// so process::wait() fails, wait on the pid instead
+			// if it cannot be opened, it has already exited
+			if (!process::wait(pid)) {
+				HANDLE	h=OpenProcess(SYNCHRONIZE,
+							FALSE,(DWORD)pid);
+				if (h) {
+					WaitForSingleObject(h,INFINITE);
+					CloseHandle(h);
+				}
+			}
+#endif
 		}
 
 		// clean up
