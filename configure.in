@@ -821,6 +821,26 @@ dnl Checks for Java.
 echo
 echo "***** Java *******************"
 FW_CHECK_JAVA
+HAVE_OJDBC=""
+if ( test -n "$HAVE_JAVA" )
+then
+	AC_MSG_CHECKING(whether $JAVAC can use the bundled ojdbc8.jar)
+	mkdir conftestojdbc
+	mkdir conftestojdbc/classes
+	cat << EOF > conftestojdbc/conftest.java
+import oracle.jdbc.OracleDriver;
+public class conftest { }
+EOF
+	if ( $JAVAC -d conftestojdbc/classes -cp "$srcdir/test/protocol/oracle/ojdbc8.jar" conftestojdbc/conftest.java > /dev/null 2>&1 )
+	then
+		AC_MSG_RESULT(yes)
+		HAVE_OJDBC="yes"
+	else
+		AC_MSG_RESULT(no)
+	fi
+	rm -rf conftestojdbc
+fi
+AC_SUBST(HAVE_OJDBC)
 echo "******************************"
 
 

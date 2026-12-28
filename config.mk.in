@@ -372,6 +372,7 @@ endif
 
 # java
 HAVE_JAVA = @HAVE_JAVA@
+HAVE_OJDBC = @HAVE_OJDBC@
 HAVE_JDBC = @HAVE_JDBC@
 JAVAC = @JAVAC@
 CLASSPATHSEP = :
@@ -896,12 +897,17 @@ TDSTESTALLTARGETS += tds-sap
 endif
 
 # oracle and teradata protocol tests build java clients too, but only
-# if a jdk is configured, and the oracle protocol test also builds oci7,
-# oci7describe and oci7bind, but only if the legacy OCI7 call interface
-# was detected at configure time
+# if a jdk is configured, except ojdbc.class, which also needs a jdk that
+# can read the bundled ojdbc8.jar (java 8 or later, checked at configure
+# time), and the oracle protocol test also builds oci7, oci7describe and
+# oci7bind, but only if the legacy OCI7 call interface was detected at
+# configure time
 ORACLEPROTOCOLTESTTARGETS =
 ifneq ($(HAVE_JAVA),)
-ORACLEPROTOCOLTESTTARGETS += oracle.class ojdbc.class
+ORACLEPROTOCOLTESTTARGETS += oracle.class
+endif
+ifneq ($(HAVE_OJDBC),)
+ORACLEPROTOCOLTESTTARGETS += ojdbc.class
 endif
 ifneq ($(strip $(HAVE_OCI7)),)
 ORACLEPROTOCOLTESTTARGETS += oci7 oci7describe oci7bind oci7utf8clob oci7inlinelob oci7transaction

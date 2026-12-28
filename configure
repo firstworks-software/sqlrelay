@@ -750,6 +750,7 @@ TCLLIBSPATH
 TCLLIB
 TCLINCLUDE
 HAVE_TCL
+HAVE_OJDBC
 CURSORCLASSPATH
 JAVAINCLUDES
 JAR
@@ -39385,6 +39386,29 @@ fi
 
 
 
+fi
+
+HAVE_OJDBC=""
+if ( test -n "$HAVE_JAVA" )
+then
+	{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking whether $JAVAC can use the bundled ojdbc8.jar" >&5
+printf %s "checking whether $JAVAC can use the bundled ojdbc8.jar... " >&6; }
+	mkdir conftestojdbc
+	mkdir conftestojdbc/classes
+	cat << EOF > conftestojdbc/conftest.java
+import oracle.jdbc.OracleDriver;
+public class conftest { }
+EOF
+	if ( $JAVAC -d conftestojdbc/classes -cp "$srcdir/test/protocol/oracle/ojdbc8.jar" conftestojdbc/conftest.java > /dev/null 2>&1 )
+	then
+		{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: yes" >&5
+printf "%s\n" "yes" >&6; }
+		HAVE_OJDBC="yes"
+	else
+		{ printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: no" >&5
+printf "%s\n" "no" >&6; }
+	fi
+	rm -rf conftestojdbc
 fi
 
 echo "******************************"

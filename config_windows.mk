@@ -462,9 +462,10 @@ TDSTESTALLTARGETS = tds-sap
 TDSTESTSAPCPPFLAGS = $(CPPTESTCPPFLAGS) $(SYBASEINCLUDES)
 TDSTESTSAPLIBS = $(SYBASELIBS) $(RUDIMENTSLIBS)
 
-# windows always assumes a jdk (see JAVAC above), unlike unix's
-# HAVE_JAVA-gated ORACLEPROTOCOLTESTTARGETS / TERADATAPROTOCOLTESTTARGETS in
-# config.mk.in, so these are unconditional
+# windows always assumes a jdk (see JAVAC above), and java 8 or later for
+# ojdbc8.jar, unlike unix's HAVE_JAVA and HAVE_OJDBC gated
+# ORACLEPROTOCOLTESTTARGETS / TERADATAPROTOCOLTESTTARGETS in config.mk.in,
+# so these are unconditional
 ORACLEPROTOCOLTESTTARGETS = oracle.class ojdbc.class
 TERADATAPROTOCOLTESTTARGETS = teradata.class
 

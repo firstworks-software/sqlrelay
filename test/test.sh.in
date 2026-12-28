@@ -1547,10 +1547,11 @@ run_protocol_test() {
 	# ojdbc asks for prefetched lob data inside the row, which no OCI
 	# client here does.  it connects to the ports directly, so it needs
 	# neither $server nor TNS_ADMIN.
-	# ojdbc.class is built only when a jdk is configured, so the runs are
-	# skipped, and treated as a pass, without it or without a java to run
-	# it with.  the last oci8 run is the default one again with
-	# ORA_TZFILE set to a v11 time zone file, for #10690 - the module
+	# ojdbc.class is built only when the configured jdk can read
+	# ojdbc8.jar, so the runs are skipped, and treated as a pass, without
+	# it or without a java to run it with.  the last oci8 run is the
+	# default one again with ORA_TZFILE set to a v11 time zone file, for
+	# #10690 - the module
 	# announces v11, so it sends timestamps with time zones as utc to a
 	# client with that file, and a client that read them as local time
 	# would get wrong values.  the file comes from an Oracle server and
@@ -1635,7 +1636,7 @@ run_protocol_test() {
 			java -cp ojdbc8.jar:. ojdbc $ORACLEPROTOCOLPORT2 11
 			resultojdbc11g="$?"
 		else
-			echo "no ojdbc test found (built only with HAVE_JAVA), or no java found"
+			echo "no ojdbc test found (built only with HAVE_OJDBC), or no java found"
 			resultojdbc="0"
 			resultojdbc10g="0"
 			resultojdbc11g="0"

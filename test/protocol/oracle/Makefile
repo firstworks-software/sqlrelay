@@ -32,7 +32,8 @@ ORACLEPROTOCOLPORT12 ?= 1532
 .cpp.obj:
 	$(CXX) $(CXXFLAGS) $(CXXSTD) $(CPPTESTCPPFLAGS) $(ORACLEINCLUDES) $(OCI7INCLUDES) $(COMPILE) $<
 
-# oracle.class and ojdbc.class only build if a jdk is configured - see
+# oracle.class only builds if a jdk is configured, and ojdbc.class only if
+# that jdk can also read ojdbc8.jar (java 8 or later) - see
 # ORACLEPROTOCOLTESTTARGETS in config.mk.in
 #
 # oci7, oci7describe and oci7bind only build if the legacy OCI7 call
