@@ -14499,7 +14499,7 @@ static char SQLR_HexToChar(const char input) {
 	char	ch=input;
 	if (ch>=0 && ch<=9) {
 		ch=ch+'0';
-	} else if (ch>=10 && ch<=16) {
+	} else if (ch>=10 && ch<16) {
 		ch=ch-10+'A';
 	} else {
 		ch='0';
@@ -14536,14 +14536,15 @@ static const char *SQLR_BuildGuid(STMT *stmt,
 	}
 	string[18]='-';
 
-	uint16_t	byte=0;
-	for (uint16_t index=20; index<36; index=index+2) {
-		byte_t	data=guid->Data4[byte];
+	string[23]='-';
+	for (uint16_t byte=0; byte<8; byte++) {
+		uint16_t	index=(byte<2)?(19+byte*2):(24+(byte-2)*2);
+		byte_t		data=guid->Data4[byte];
 		string[index+1]=SQLR_HexToChar(data%16);
 		data=data/16;
 		string[index]=SQLR_HexToChar(data%16);
-		byte++;
 	}
+	string[36]='\0';
 
 	// hang on to that string
 	char	*data=NULL;

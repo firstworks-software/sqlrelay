@@ -7089,6 +7089,63 @@ int main(int argc, char **argv) {
 
 
 
+	// guid input bind
+	stdoutput.printf("GUID INPUT BIND: \n");
+	struct guidcase {
+		uint32_t	data1;
+		uint16_t	data2;
+		uint16_t	data3;
+		uint8_t		data4[8];
+		const char	*expected;
+	};
+	guidcase	guidcases[]={
+		// ticket value, the last group is 12 digits
+		{ 0x12345678,0x9abc,0xdef0,
+			{ 0x10,0x11,0x12,0x13,0x14,0x15,0x16,0x17 },
+			"12345678-9ABC-DEF0-1011-121314151617" },
+		// the top digit, F, and letters in every group
+		{ 0xfedcba98,0x7654,0x3210,
+			{ 0xfe,0xdc,0xba,0x98,0x76,0x54,0x32,0x10 },
+			"FEDCBA98-7654-3210-FEDC-BA9876543210" }
+	};
+	for (size_t i=0; i<sizeof(guidcases)/sizeof(guidcases[0]); i++) {
+		SQLFreeStmt(stmt,SQL_CLOSE);
+		SQLFreeStmt(stmt,SQL_UNBIND);
+		SQLFreeStmt(stmt,SQL_RESET_PARAMS);
+		if (issqlrelay) {
+			erg=SQLPrepare(stmt,(SQLCHAR *)"select :1",SQL_NTS);
+		} else {
+			erg=SQLPrepare(stmt,(SQLCHAR *)"select ?",SQL_NTS);
+		}
+		assertSuccessStmt(stmt,erg);
+		SQLGUID	guidval;
+		bytestring::zero(&guidval,sizeof(guidval));
+		guidval.Data1=guidcases[i].data1;
+		guidval.Data2=guidcases[i].data2;
+		guidval.Data3=guidcases[i].data3;
+		bytestring::copy(guidval.Data4,guidcases[i].data4,8);
+		SQLLEN	guidvallen=sizeof(guidval);
+		erg=SQLBindParameter(stmt,1,SQL_PARAM_INPUT,
+					SQL_C_GUID,SQL_GUID,
+					36,0,
+					(SQLPOINTER)&guidval,
+					guidvallen,&guidvallen);
+		assertSuccessStmt(stmt,erg);
+		erg=SQLExecute(stmt);
+		assertSuccessStmt(stmt,erg);
+		char	guidout[64];
+		SQLLEN	guidoutind=0;
+		erg=SQLBindCol(stmt,1,SQL_C_CHAR,
+				guidout,sizeof(guidout),&guidoutind);
+		assertSuccessStmt(stmt,erg);
+		erg=SQLFetch(stmt);
+		assertSuccessStmt(stmt,erg);
+		assertEqualStmt(stmt,guidout,guidcases[i].expected);
+	}
+	stdoutput.printf("\n");
+
+
+
 	// bind before prepare
 	stdoutput.printf("BIND BEFORE PREPARE: \n");
 
