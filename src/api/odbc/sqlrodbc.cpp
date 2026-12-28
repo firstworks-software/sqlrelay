@@ -560,6 +560,7 @@ static SQLRETURN SQLR_SQLAllocHandle(SQLSMALLINT handletype,
 				stmt->rowoperationptr=NULL;
 				stmt->inputbindstrings.
 					setManageArrayValues(true);
+				stmt->fieldlist.setManageValues(true);
 				stmt->inputbinds.setManageValues(true);
 				stmt->outputbinds.setManageValues(true);
 				stmt->inputoutputbinds.setManageValues(true);
@@ -819,6 +820,8 @@ SQLRETURN SQL_API SQLBindCol(SQLHSTMT statementhandle,
 	}
 	field->strlen_or_ind=strlen_or_ind;
 
+	// Older rudiments leaks the old record that setValue() replaces.
+	stmt->fieldlist.remove(columnnumber-1);
 	stmt->fieldlist.setValue(columnnumber-1,field);
 
 	return SQL_SUCCESS;
