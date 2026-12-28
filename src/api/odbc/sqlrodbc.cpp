@@ -4938,6 +4938,18 @@ static bool SQLR_ParamElementSizesValid(STMT *stmt) {
 	return true;
 }
 
+// moves the statement's diagnostic record into a new record, for
+// "rownumber" and "columnnumber" of a rowset or of a parameter array,
+// or returns NULL if it is clear
+static diagrecord *SQLR_STMTTakeDiagRecord(STMT *stmt,
+						SQLLEN rownumber,
+						SQLINTEGER columnnumber);
+
+// replaces the statement's diagnostic records with "recs",
+// taking their messages
+static void SQLR_STMTSetDiagRecords(STMT *stmt,
+					singlylinkedlist<diagrecord *> *recs);
+
 static SQLRETURN SQLR_ExecuteParamSets(STMT *stmt, bool rebindinputs) {
 	debugFunction();
 
@@ -4956,6 +4968,8 @@ static SQLRETURN SQLR_ExecuteParamSets(STMT *stmt, bool rebindinputs) {
 
 	SQLULEN		processed=0;
 	SQLRETURN	retval=SQL_SUCCESS;
+	singlylinkedlist<diagrecord *>	setdiags;
+	setdiags.setManageValues(true);
 
 	debugPrintf("  paramset size: %lld\n",(uint64_t)stmt->paramsetsize);
 
@@ -4984,6 +4998,16 @@ static SQLRETURN SQLR_ExecuteParamSets(STMT *stmt, bool rebindinputs) {
 			SQLR_STMTSetError(stmt,stmt->cur->errorMessage(),
 						stmt->cur->errorNumber(),
 						stmt->cur->errorSqlState());
+		}
+
+		// keep the set's diagnostic record, record numbers
+		// are SQLSMALLINTs so keep 32767 at most
+		if (setresult!=SQL_SUCCESS && setdiags.getCount()<32767) {
+			diagrecord	*rec=SQLR_STMTTakeDiagRecord(stmt,i+1,
+						SQL_COLUMN_NUMBER_UNKNOWN);
+			if (rec) {
+				setdiags.append(rec);
+			}
 		}
 
 		// set this set's status
@@ -5021,6 +5045,10 @@ static SQLRETURN SQLR_ExecuteParamSets(STMT *stmt, bool rebindinputs) {
 			#endif
 			break;
 		}
+	}
+
+	if (setdiags.getCount()) {
+		SQLR_STMTSetDiagRecords(stmt,&setdiags);
 	}
 
 	// set the number of sets of input binds that were processed
@@ -5213,8 +5241,6 @@ static SQLRETURN SQLR_SQLGetData(SQLHSTMT statementhandle,
 static const char *diagFieldSqlState(const char *sqlstate,
 					const char *error);
 
-// moves the statement's diagnostic record into a new record, for
-// "rownumber" and "columnnumber" of a rowset, or returns NULL if it is clear
 static diagrecord *SQLR_STMTTakeDiagRecord(STMT *stmt,
 						SQLLEN rownumber,
 						SQLINTEGER columnnumber) {
@@ -5239,8 +5265,6 @@ static diagrecord *SQLR_STMTTakeDiagRecord(STMT *stmt,
 	return rec;
 }
 
-// replaces the statement's diagnostic records with "recs",
-// taking their messages
 static void SQLR_STMTSetDiagRecords(STMT *stmt,
 					singlylinkedlist<diagrecord *> *recs) {
 
@@ -6583,7 +6607,7 @@ static bool SQLR_STMTGetDiagRecord(STMT *stmt,
 					SQLSMALLINT recnumber,
 					diagrecord *rec) {
 
-	// a fetch's records
+	// a fetch's or a parameter array's records
 	if (stmt->diagrecordcount) {
 		if (recnumber>stmt->diagrecordcount) {
 			return false;
