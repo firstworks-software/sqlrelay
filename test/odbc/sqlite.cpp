@@ -7521,6 +7521,143 @@ int main(int argc, char **argv) {
 		}
 		stdoutput.printf("\n");
 	}
+
+	// input/output numerics that warn or fail; each parameter's
+	// diagnostic record stays, with 1 as its row and its parameter
+	// number as its column, an error first
+	//
+	// A parameter warns through 1 at a scale of 40, whose 40th fraction
+	// digit is cut (01S07), and fails through 1 at a scale of -38, which
+	// is out of range (22003).
+	if (issqlrelay) {
+
+		struct numericiorecord {
+			const char	*sqlstate;
+			SQLLEN		row;
+			SQLINTEGER	column;
+		};
+		struct numericiodiagcase {
+			const char		*name;
+			bool			direct;
+			SQLSCHAR		scales[2];
+			SQLRETURN		result;
+			SQLINTEGER		recordcount;
+			numericiorecord		records[2];
+		};
+		numericiodiagcase	numericiodiagcases[]={
+			// both parameters warn
+			{ "warning, warning",false,{ 40,40 },
+				SQL_SUCCESS_WITH_INFO,2,
+				{ { "01S07",1,1 },
+				{ "01S07",1,2 } } },
+			// parameter 1 warns, parameter 2 fails
+			{ "warning, error",true,{ 40,-38 },
+				SQL_ERROR,2,
+				{ { "22003",1,2 },
+				{ "01S07",1,1 } } },
+			// parameter 2 warns
+			{ "success, warning",false,{ 0,40 },
+				SQL_SUCCESS_WITH_INFO,1,
+				{ { "01S07",1,2 } } }
+		};
+		for (size_t i=0;
+			i<sizeof(numericiodiagcases)/
+				sizeof(numericiodiagcases[0]);
+			i++) {
+
+			numericiodiagcase	*nc=&numericiodiagcases[i];
+			stdoutput.printf("  %s: ",nc->name);
+			SQLFreeStmt(stmt,SQL_CLOSE);
+			SQLFreeStmt(stmt,SQL_UNBIND);
+			SQLFreeStmt(stmt,SQL_RESET_PARAMS);
+			if (!nc->direct) {
+				erg=SQLPrepare(stmt,(SQLCHAR *)
+						"select :1, :2",SQL_NTS);
+				assertSuccessStmt(stmt,erg);
+			}
+
+			// 1 at each parameter's scale
+			SQL_NUMERIC_STRUCT	ncnum[2];
+			SQLLEN			ncnumind[2];
+			bytestring::zero(ncnum,sizeof(ncnum));
+			for (int p=0; p<2; p++) {
+				ncnum[p].precision=38;
+				ncnum[p].scale=nc->scales[p];
+				ncnum[p].sign=1;
+				ncnum[p].val[0]=1;
+				ncnumind[p]=sizeof(SQL_NUMERIC_STRUCT);
+				erg=SQLBindParameter(stmt,p+1,
+						SQL_PARAM_INPUT_OUTPUT,
+						SQL_C_NUMERIC,SQL_NUMERIC,
+						38,nc->scales[p],
+						(SQLPOINTER)&ncnum[p],
+						sizeof(SQL_NUMERIC_STRUCT),
+						&ncnumind[p]);
+				assertSuccessStmt(stmt,erg);
+			}
+
+			if (nc->direct) {
+				erg=SQLExecDirect(stmt,(SQLCHAR *)
+						"select :1, :2",SQL_NTS);
+			} else {
+				erg=SQLExecute(stmt);
+			}
+			assertEqualStmt(stmt,(int)erg,(int)nc->result);
+
+			// each record by record number, then no more
+			SQLINTEGER	recordcount=0;
+			erg=SQLGetDiagField(SQL_HANDLE_STMT,stmt,0,
+						SQL_DIAG_NUMBER,
+						&recordcount,0,NULL);
+			assertSuccessStmt(stmt,erg);
+			assertEqualStmt(stmt,(int)recordcount,
+						(int)nc->recordcount);
+			for (SQLSMALLINT rec=1; rec<=nc->recordcount; rec++) {
+				numericiorecord	*nr=&nc->records[rec-1];
+				SQLCHAR		sqlstate[6];
+				SQLINTEGER	nativeerror;
+				SQLCHAR		msgtext[1024];
+				SQLSMALLINT	msgtextlen;
+				sqlstate[0]='\0';
+				erg=SQLGetDiagRec(SQL_HANDLE_STMT,stmt,rec,
+						sqlstate,&nativeerror,
+						msgtext,sizeof(msgtext),
+						&msgtextlen);
+				assertEqualStmt(stmt,(int)erg,(int)SQL_SUCCESS);
+				assertEqualStmt(stmt,(const char *)sqlstate,
+								nr->sqlstate);
+				SQLLEN	rownumber=0;
+				erg=SQLGetDiagField(SQL_HANDLE_STMT,stmt,rec,
+						SQL_DIAG_ROW_NUMBER,
+						&rownumber,0,NULL);
+				assertEqualStmt(stmt,(int)erg,(int)SQL_SUCCESS);
+				assertEqualStmt(stmt,(int)rownumber,
+							(int)nr->row);
+				SQLINTEGER	columnnumber=0;
+				erg=SQLGetDiagField(SQL_HANDLE_STMT,stmt,rec,
+						SQL_DIAG_COLUMN_NUMBER,
+						&columnnumber,0,NULL);
+				assertEqualStmt(stmt,(int)erg,(int)SQL_SUCCESS);
+				assertEqualStmt(stmt,(int)columnnumber,
+							(int)nr->column);
+			}
+			SQLCHAR		sqlstate[6];
+			SQLINTEGER	nativeerror;
+			SQLCHAR		msgtext[1024];
+			SQLSMALLINT	msgtextlen;
+			erg=SQLGetDiagRec(SQL_HANDLE_STMT,stmt,
+						nc->recordcount+1,
+						sqlstate,&nativeerror,
+						msgtext,sizeof(msgtext),
+						&msgtextlen);
+			assertEqualStmt(stmt,(int)erg,(int)SQL_NO_DATA);
+			stdoutput.printf("\n");
+		}
+
+		SQLFreeStmt(stmt,SQL_CLOSE);
+		SQLFreeStmt(stmt,SQL_UNBIND);
+		SQLFreeStmt(stmt,SQL_RESET_PARAMS);
+	}
 	stdoutput.printf("\n");
 
 
@@ -8032,7 +8169,7 @@ int main(int argc, char **argv) {
 					SQL_PARAM_SUCCESS,
 					SQL_PARAM_SUCCESS },
 				1,
-				{ { "01S07",1,SQL_COLUMN_NUMBER_UNKNOWN } } },
+				{ { "01S07",1,1 } } },
 			// sets 1 and 2 warn, set 3 doesn't
 			{ "warning, then warning",{ 40,40,0 },{ 1,2,3 },
 				SQL_SUCCESS_WITH_INFO,3,
@@ -8040,8 +8177,8 @@ int main(int argc, char **argv) {
 					SQL_PARAM_SUCCESS_WITH_INFO,
 					SQL_PARAM_SUCCESS },
 				2,
-				{ { "01S07",1,SQL_COLUMN_NUMBER_UNKNOWN },
-				{ "01S07",2,SQL_COLUMN_NUMBER_UNKNOWN } } },
+				{ { "01S07",1,1 },
+				{ "01S07",2,1 } } },
 			// set 1 warns, set 2 fails, set 3 isn't run
 			{ "warning, then error",{ 40,0,0 },
 				{ 1,(-9223372036854775807LL-1),3 },
@@ -8050,7 +8187,7 @@ int main(int argc, char **argv) {
 					SQL_PARAM_ERROR,
 					SQL_PARAM_UNUSED },
 				2,
-				{ { "01S07",1,SQL_COLUMN_NUMBER_UNKNOWN },
+				{ { "01S07",1,1 },
 				{ "HY000",2,SQL_COLUMN_NUMBER_UNKNOWN } } },
 			// set 1 succeeds, set 2 fails, set 3 isn't run
 			{ "success, then error",{ 0,0,0 },
@@ -8122,6 +8259,158 @@ int main(int argc, char **argv) {
 						(int)pc->recordcount);
 			for (SQLSMALLINT rec=1; rec<=pc->recordcount; rec++) {
 				paramsetrecord	*pr=&pc->records[rec-1];
+				SQLCHAR		sqlstate[6];
+				SQLINTEGER	nativeerror;
+				SQLCHAR		msgtext[1024];
+				SQLSMALLINT	msgtextlen;
+				sqlstate[0]='\0';
+				erg=SQLGetDiagRec(SQL_HANDLE_STMT,stmt,rec,
+						sqlstate,&nativeerror,
+						msgtext,sizeof(msgtext),
+						&msgtextlen);
+				assertEqualStmt(stmt,(int)erg,(int)SQL_SUCCESS);
+				assertEqualStmt(stmt,(const char *)sqlstate,
+								pr->sqlstate);
+				SQLLEN	rownumber=0;
+				erg=SQLGetDiagField(SQL_HANDLE_STMT,stmt,rec,
+						SQL_DIAG_ROW_NUMBER,
+						&rownumber,0,NULL);
+				assertEqualStmt(stmt,(int)erg,(int)SQL_SUCCESS);
+				assertEqualStmt(stmt,(int)rownumber,
+							(int)pr->row);
+				SQLINTEGER	columnnumber=0;
+				erg=SQLGetDiagField(SQL_HANDLE_STMT,stmt,rec,
+						SQL_DIAG_COLUMN_NUMBER,
+						&columnnumber,0,NULL);
+				assertEqualStmt(stmt,(int)erg,(int)SQL_SUCCESS);
+				assertEqualStmt(stmt,(int)columnnumber,
+							(int)pr->column);
+			}
+			SQLCHAR		sqlstate[6];
+			SQLINTEGER	nativeerror;
+			SQLCHAR		msgtext[1024];
+			SQLSMALLINT	msgtextlen;
+			erg=SQLGetDiagRec(SQL_HANDLE_STMT,stmt,
+						pc->recordcount+1,
+						sqlstate,&nativeerror,
+						msgtext,sizeof(msgtext),
+						&msgtextlen);
+			assertEqualStmt(stmt,(int)erg,(int)SQL_NO_DATA);
+			stdoutput.printf("\n");
+		}
+
+		SQLFreeStmt(stmt,SQL_CLOSE);
+		SQLFreeStmt(stmt,SQL_RESET_PARAMS);
+	}
+
+	// input/output numeric arrays that warn or fail; each parameter's
+	// diagnostic record stays, with its set number as its row and its
+	// parameter number as its column, an error first within its set
+	//
+	// An element warns through 1 at a scale of 40, whose 40th fraction
+	// digit is cut (01S07), and fails through 1 at a scale of -38, which
+	// is out of range (22003).
+	if (issqlrelay) {
+
+		struct paramiorecord {
+			const char	*sqlstate;
+			SQLLEN		row;
+			SQLINTEGER	column;
+		};
+		struct paramiocase {
+			const char		*name;
+			SQLSCHAR		scales[2][3];
+			SQLRETURN		result;
+			SQLULEN			processed;
+			SQLUSMALLINT		status[3];
+			SQLINTEGER		recordcount;
+			paramiorecord		records[4];
+		};
+		paramiocase	paramiocases[]={
+			// set 1 warns twice, sets 2 and 3 warn once
+			{ "warnings in every set",
+				{ { 40,0,40 },{ 40,40,0 } },
+				SQL_SUCCESS_WITH_INFO,3,
+				{ SQL_PARAM_SUCCESS_WITH_INFO,
+					SQL_PARAM_SUCCESS_WITH_INFO,
+					SQL_PARAM_SUCCESS_WITH_INFO },
+				4,
+				{ { "01S07",1,1 },
+				{ "01S07",1,2 },
+				{ "01S07",2,2 },
+				{ "01S07",3,1 } } },
+			// set 1 warns twice, set 2 fails and warns,
+			// set 3 isn't run
+			{ "warnings, then an error",
+				{ { 40,40,0 },{ 40,-38,0 } },
+				SQL_ERROR,2,
+				{ SQL_PARAM_SUCCESS_WITH_INFO,
+					SQL_PARAM_ERROR,
+					SQL_PARAM_UNUSED },
+				4,
+				{ { "01S07",1,1 },
+				{ "01S07",1,2 },
+				{ "22003",2,2 },
+				{ "01S07",2,1 } } }
+		};
+		for (size_t i=0;
+			i<sizeof(paramiocases)/sizeof(paramiocases[0]);
+			i++) {
+
+			paramiocase	*pc=&paramiocases[i];
+			stdoutput.printf("  input/output numeric sets, %s: ",
+								pc->name);
+			SQLFreeStmt(stmt,SQL_CLOSE);
+			SQLFreeStmt(stmt,SQL_RESET_PARAMS);
+			erg=SQLPrepare(stmt,(SQLCHAR *)"select :1, :2",SQL_NTS);
+			assertSuccessStmt(stmt,erg);
+
+			// 1 at each element's scale
+			SQL_NUMERIC_STRUCT	pionum[2][3];
+			SQLLEN			pionumind[2][3];
+			bytestring::zero(pionum,sizeof(pionum));
+			for (int p=0; p<2; p++) {
+				for (int s=0; s<3; s++) {
+					pionum[p][s].precision=38;
+					pionum[p][s].scale=pc->scales[p][s];
+					pionum[p][s].sign=1;
+					pionum[p][s].val[0]=1;
+					pionumind[p][s]=
+						sizeof(SQL_NUMERIC_STRUCT);
+				}
+				erg=SQLBindParameter(stmt,p+1,
+						SQL_PARAM_INPUT_OUTPUT,
+						SQL_C_NUMERIC,SQL_NUMERIC,
+						38,pc->scales[p][0],
+						(SQLPOINTER)pionum[p],
+						sizeof(SQL_NUMERIC_STRUCT),
+						pionumind[p]);
+				assertSuccessStmt(stmt,erg);
+			}
+
+			paprocessed=0;
+			pastatus[0]=0;
+			pastatus[1]=0;
+			pastatus[2]=0;
+			erg=SQLExecute(stmt);
+			assertEqualStmt(stmt,(int)erg,(int)pc->result);
+			assertEqualStmt(stmt,(int)paprocessed,
+						(int)pc->processed);
+			for (int s=0; s<3; s++) {
+				assertEqualStmt(stmt,(int)pastatus[s],
+							(int)pc->status[s]);
+			}
+
+			// each record by record number, then no more
+			SQLINTEGER	recordcount=0;
+			erg=SQLGetDiagField(SQL_HANDLE_STMT,stmt,0,
+						SQL_DIAG_NUMBER,
+						&recordcount,0,NULL);
+			assertSuccessStmt(stmt,erg);
+			assertEqualStmt(stmt,(int)recordcount,
+						(int)pc->recordcount);
+			for (SQLSMALLINT rec=1; rec<=pc->recordcount; rec++) {
+				paramiorecord	*pr=&pc->records[rec-1];
 				SQLCHAR		sqlstate[6];
 				SQLINTEGER	nativeerror;
 				SQLCHAR		msgtext[1024];

@@ -3879,8 +3879,51 @@ static void SQLR_StepParam(STMT *stmt,
 	}
 }
 
+// moves the statement's diagnostic record into a new record, for
+// "rownumber" and "columnnumber" of a rowset or of a parameter array,
+// or returns NULL if it is clear
+static diagrecord *SQLR_STMTTakeDiagRecord(STMT *stmt,
+						SQLLEN rownumber,
+						SQLINTEGER columnnumber);
+
+// replaces the statement's diagnostic records with "recs",
+// taking their messages
+static void SQLR_STMTSetDiagRecords(STMT *stmt,
+					singlylinkedlist<diagrecord *> *recs);
+
+// moves the statement's diagnostic record for "parameternumber" of
+// "paramset" into "recs", a warning at the end, an error ahead of the
+// set's warnings, which follow "setprev"
+static void SQLR_KeepParamDiagRecord(STMT *stmt,
+					singlylinkedlist<diagrecord *> *recs,
+					listnode<diagrecord *> *setprev,
+					SQLULEN paramset,
+					SQLUSMALLINT parameternumber,
+					SQLRETURN result) {
+
+	// record numbers are SQLSMALLINTs so keep 32767 at most
+	if (recs->getCount()>=32767) {
+		return;
+	}
+
+	diagrecord	*rec=SQLR_STMTTakeDiagRecord(stmt,paramset+1,
+							parameternumber);
+	if (!rec) {
+		return;
+	}
+	if (result==SQL_SUCCESS_WITH_INFO) {
+		recs->append(rec);
+	} else if (setprev) {
+		recs->insertAfter(setprev,rec);
+	} else {
+		recs->prepend(rec);
+	}
+}
+
 static SQLRETURN SQLR_FetchOutputBinds(SQLHSTMT statementhandle,
-					SQLULEN paramset) {
+					SQLULEN paramset,
+					singlylinkedlist<diagrecord *> *recs,
+					listnode<diagrecord *> *setprev) {
 	debugFunction();
 
 	STMT	*stmt=(STMT *)statementhandle;
@@ -4038,6 +4081,12 @@ static SQLRETURN SQLR_FetchOutputBinds(SQLHSTMT statementhandle,
 							parametername),
 					stmt->cur->getOutputBindLength(
 							parametername));
+				if (numericresult!=SQL_SUCCESS) {
+					SQLR_KeepParamDiagRecord(stmt,recs,
+							setprev,paramset,
+							ob->parameternumber,
+							numericresult);
+				}
 				if (numericresult==SQL_ERROR) {
 					delete[] parametername;
 					return SQL_ERROR;
@@ -4269,8 +4318,11 @@ static SQLRETURN SQLR_FetchOutputBinds(SQLHSTMT statementhandle,
 	return retval;
 }
 
-static SQLRETURN SQLR_FetchInputOutputBinds(SQLHSTMT statementhandle,
-						SQLULEN paramset) {
+static SQLRETURN SQLR_FetchInputOutputBinds(
+				SQLHSTMT statementhandle,
+				SQLULEN paramset,
+				singlylinkedlist<diagrecord *> *recs,
+				listnode<diagrecord *> *setprev) {
 	debugFunction();
 
 	STMT	*stmt=(STMT *)statementhandle;
@@ -4424,6 +4476,12 @@ static SQLRETURN SQLR_FetchInputOutputBinds(SQLHSTMT statementhandle,
 								parametername),
 					stmt->cur->getInputOutputBindLength(
 								parametername));
+				if (numericresult!=SQL_SUCCESS) {
+					SQLR_KeepParamDiagRecord(stmt,recs,
+							setprev,paramset,
+							ob->parameternumber,
+							numericresult);
+				}
 				if (numericresult==SQL_ERROR) {
 					delete[] parametername;
 					return SQL_ERROR;
@@ -4640,15 +4698,37 @@ static SQLRETURN SQLR_FetchInputOutputBinds(SQLHSTMT statementhandle,
 	return retval;
 }
 
-static SQLRETURN SQLR_FetchAllOutputBinds(STMT *stmt, SQLULEN paramset=0) {
+// copies out the output and input/output parameters of "paramset", keeping
+// each parameter's diagnostic record in "recs", or in the statement's
+// diagnostic records if "recs" is NULL
+static SQLRETURN SQLR_FetchAllOutputBinds(
+				STMT *stmt,
+				SQLULEN paramset=0,
+				singlylinkedlist<diagrecord *> *recs=NULL) {
 	debugFunction();
 
-	SQLRETURN	retval=SQLR_FetchOutputBinds(stmt,paramset);
-	if (retval==SQL_ERROR) {
-		return retval;
+	// keep the records here if there's no list to keep them in
+	singlylinkedlist<diagrecord *>	paramdiags;
+	paramdiags.setManageValues(true);
+	singlylinkedlist<diagrecord *>	*list=(recs)?recs:&paramdiags;
+
+	// this set's records go after the earlier sets' records
+	listnode<diagrecord *>	*setprev=list->getLast();
+
+	SQLRETURN	retval=SQLR_FetchOutputBinds(stmt,paramset,
+							list,setprev);
+	if (retval!=SQL_ERROR) {
+		SQLRETURN	ioretval=SQLR_FetchInputOutputBinds(stmt,
+							paramset,list,setprev);
+		if (ioretval!=SQL_SUCCESS) {
+			retval=ioretval;
+		}
 	}
-	SQLRETURN	ioretval=SQLR_FetchInputOutputBinds(stmt,paramset);
-	return (ioretval==SQL_SUCCESS)?retval:ioretval;
+
+	if (!recs && paramdiags.getCount()) {
+		SQLR_STMTSetDiagRecords(stmt,&paramdiags);
+	}
+	return retval;
 }
 
 static bool SQLR_KeywordAt(const SQLCHAR *text, uint32_t length,
@@ -4992,18 +5072,6 @@ static bool SQLR_ParamElementSizesValid(STMT *stmt) {
 							inquerybindcount);
 }
 
-// moves the statement's diagnostic record into a new record, for
-// "rownumber" and "columnnumber" of a rowset or of a parameter array,
-// or returns NULL if it is clear
-static diagrecord *SQLR_STMTTakeDiagRecord(STMT *stmt,
-						SQLLEN rownumber,
-						SQLINTEGER columnnumber);
-
-// replaces the statement's diagnostic records with "recs",
-// taking their messages
-static void SQLR_STMTSetDiagRecords(STMT *stmt,
-					singlylinkedlist<diagrecord *> *recs);
-
 static SQLRETURN SQLR_ExecuteParamSets(STMT *stmt, bool rebindinputs) {
 	debugFunction();
 
@@ -5046,21 +5114,22 @@ static SQLRETURN SQLR_ExecuteParamSets(STMT *stmt, bool rebindinputs) {
 		SQLRETURN	setresult=SQL_ERROR;
 		if (result) {
 			stmt->arrayaffectedrows+=stmt->cur->affectedRows();
-			setresult=SQLR_FetchAllOutputBinds(stmt,i);
+			setresult=SQLR_FetchAllOutputBinds(stmt,i,&setdiags);
 		} else {
 			debugPrintf("  error\n");
 			SQLR_STMTSetError(stmt,stmt->cur->errorMessage(),
 						stmt->cur->errorNumber(),
 						stmt->cur->errorSqlState());
-		}
 
-		// keep the set's diagnostic record, record numbers
-		// are SQLSMALLINTs so keep 32767 at most
-		if (setresult!=SQL_SUCCESS && setdiags.getCount()<32767) {
-			diagrecord	*rec=SQLR_STMTTakeDiagRecord(stmt,i+1,
+			// keep the set's diagnostic record, record numbers
+			// are SQLSMALLINTs so keep 32767 at most
+			if (setdiags.getCount()<32767) {
+				diagrecord	*rec=
+					SQLR_STMTTakeDiagRecord(stmt,i+1,
 						SQL_COLUMN_NUMBER_UNKNOWN);
-			if (rec) {
-				setdiags.append(rec);
+				if (rec) {
+					setdiags.append(rec);
+				}
 			}
 		}
 
