@@ -215,6 +215,14 @@ struct inputbind {
 	void	print() {}
 };
 
+struct diagrecord {
+	char		*error;
+	int64_t		errn;
+	char		sqlstate[6];
+	SQLLEN		rownumber;
+	SQLINTEGER	columnnumber;
+};
+
 struct STMT {
 	sqlrcursor				*cur;
 	uint64_t				currentfetchrow;
@@ -241,6 +249,8 @@ struct STMT {
 	SQLRETURN				executedbynumresultcolsresult;
 	SQLULEN					rowbindtype;
 	SQLSMALLINT				sqlerrorindex;
+	diagrecord				*diagrecords;
+	SQLSMALLINT				diagrecordcount;
 	bool					nodata;
 	bool					dataatexec;
 	dictionary<SQLUSMALLINT,SQLPOINTER>	dataatexecdict;
@@ -360,9 +370,21 @@ static void SQLR_CONNClearError(CONN *conn) {
 	SQLR_ENVClearError(conn->env);
 }
 
+static void SQLR_STMTFreeDiagRecords(STMT *stmt) {
+	for (SQLSMALLINT i=0; i<stmt->diagrecordcount; i++) {
+		delete[] stmt->diagrecords[i].error;
+	}
+	delete[] stmt->diagrecords;
+	stmt->diagrecords=NULL;
+	stmt->diagrecordcount=0;
+}
+
 static void SQLR_STMTSetError(STMT *stmt, const char *error,
 				int64_t errn, const char *sqlstate) {
 	debugFunction();
+
+	// this is the only record now
+	SQLR_STMTFreeDiagRecords(stmt);
 
 	// set the error, convert NULL's to empty strings,
 	// some apps have trouble with NULLS
@@ -516,6 +538,8 @@ static SQLRETURN SQLR_SQLAllocHandle(SQLSMALLINT handletype,
 				conn->stmtlist.append(stmt);
 				stmt->name=NULL;
 				stmt->error=NULL;
+				stmt->diagrecords=NULL;
+				stmt->diagrecordcount=0;
 				SQLR_STMTClearError(stmt);
 				stmt->improwdesc=new rowdesc;
 				stmt->improwdesc->stmt=stmt;
@@ -3396,14 +3420,18 @@ SQLRETURN SQL_API SQLError(SQLHENV environmenthandle,
 
 		debugPrintf("  handletype: SQL_HANDLE_STMT\n");
 
-		recnumber=&(((STMT *)statementhandle)->sqlerrorindex);
+		STMT	*stmt=(STMT *)statementhandle;
+		recnumber=&(stmt->sqlerrorindex);
 		if (*recnumber) {
 			retval=SQLR_SQLGetDiagRec(SQL_HANDLE_STMT,
 						(SQLHANDLE)statementhandle,
 						*recnumber,sqlstate,
 						nativeerror,messagetext,
 						bufferlength,textlength);
-			(*recnumber)--;
+
+			// move on to the next record, if there is one
+			*recnumber=(*recnumber<stmt->diagrecordcount)?
+							*recnumber+1:0;
 		} else {
 			debugPrintf("  no more records\n");
 		}
@@ -5179,6 +5207,56 @@ static SQLRETURN SQLR_SQLGetData(SQLHSTMT statementhandle,
 					SQLLEN bufferlength,
 					SQLLEN *strlen_or_ind);
 
+// what SQL_DIAG_SQLSTATE answers, falling back the same way
+// SQLR_SQLGetDiagRec does, so the two agree - backends that supply no
+// sqlstate leave it empty
+static const char *diagFieldSqlState(const char *sqlstate,
+					const char *error);
+
+// moves the statement's diagnostic record into a new record, for
+// "rownumber" and "columnnumber" of a rowset, or returns NULL if it is clear
+static diagrecord *SQLR_STMTTakeDiagRecord(STMT *stmt,
+						SQLLEN rownumber,
+						SQLINTEGER columnnumber) {
+
+	if (!charstring::compare(
+			diagFieldSqlState(stmt->sqlstate,stmt->error),
+			"00000")) {
+		return NULL;
+	}
+
+	diagrecord	*rec=new diagrecord;
+	rec->error=stmt->error;
+	stmt->error=NULL;
+	rec->errn=stmt->errn;
+	charstring::copy(rec->sqlstate,stmt->sqlstate);
+	rec->rownumber=rownumber;
+	rec->columnnumber=columnnumber;
+
+	// clear it, so a column that fails without
+	// setting a record doesn't get this one too
+	SQLR_STMTSetError(stmt,NULL,0,"00000");
+	return rec;
+}
+
+// replaces the statement's diagnostic records with "recs",
+// taking their messages
+static void SQLR_STMTSetDiagRecords(STMT *stmt,
+					singlylinkedlist<diagrecord *> *recs) {
+
+	// free the old records, record 1 also goes in the single record
+	diagrecord	*first=recs->getFirst()->getValue();
+	SQLR_STMTSetError(stmt,first->error,first->errn,first->sqlstate);
+
+	stmt->diagrecordcount=recs->getCount();
+	stmt->diagrecords=new diagrecord[stmt->diagrecordcount];
+	SQLSMALLINT	i=0;
+	for (listnode<diagrecord *> *node=recs->getFirst();
+					node; node=node->getNext()) {
+		stmt->diagrecords[i++]=*(node->getValue());
+	}
+}
+
 static SQLRETURN SQLR_Fetch(SQLHSTMT statementhandle,
 					SQLULEN *pcrow,
 					SQLUSMALLINT *rgfrowstatus,
@@ -5188,6 +5266,9 @@ static SQLRETURN SQLR_Fetch(SQLHSTMT statementhandle,
 	// no need to validate stmt, the various functions that call
 	// SQLR_Fetch have already validated it
 	STMT	*stmt=(STMT *)statementhandle;
+
+	// clear the error
+	SQLR_STMTClearError(stmt);
 
 	// set the result set buffer size
 	// (the execute set it too, but the row array/rowset size can change
@@ -5255,6 +5336,8 @@ static SQLRETURN SQLR_Fetch(SQLHSTMT statementhandle,
 	// update column binds (if we have any)
 	uint64_t	errorrows=0;
 	uint64_t	inforows=0;
+	singlylinkedlist<diagrecord *>	rowdiags;
+	rowdiags.setManageValues(true);
 	if (stmt->fieldlist.getCount()) {
 
 		for (uint64_t row=0; row<rowsfetched; row++) {
@@ -5264,6 +5347,7 @@ static SQLRETURN SQLR_Fetch(SQLHSTMT statementhandle,
 			SQLR_SQLSetPos(statementhandle,row+1,SQL_POSITION,0);
 
 			SQLRETURN	rowresult=SQL_SUCCESS;
+			listnode<diagrecord *>	*rowprev=rowdiags.getLast();
 			for (uint32_t index=0; index<colcount; index++) {
 
 				// get the bound field, if this
@@ -5297,11 +5381,35 @@ static SQLRETURN SQLR_Fetch(SQLHSTMT statementhandle,
 						targetvalue,
 						field->bufferlength,
 						strlen_or_ind);
+				if (getdataresult==SQL_SUCCESS ||
+						getdataresult==SQL_NO_DATA) {
+					continue;
+				}
+
+				// keep the column's diagnostic record,
+				// record numbers are SQLSMALLINTs so
+				// keep 32767 at most
+				diagrecord	*rec=NULL;
+				if (rowdiags.getCount()<32767) {
+					rec=SQLR_STMTTakeDiagRecord(stmt,
+								row+1,index+1);
+				}
+
 				if (getdataresult==SQL_SUCCESS_WITH_INFO) {
 					rowresult=SQL_SUCCESS_WITH_INFO;
-				} else if (getdataresult!=SQL_SUCCESS &&
-						getdataresult!=SQL_NO_DATA) {
+					if (rec) {
+						rowdiags.append(rec);
+					}
+				} else {
+					// the error goes ahead of the
+					// row's warnings
 					rowresult=SQL_ERROR;
+					if (rec && rowprev) {
+						rowdiags.insertAfter(
+								rowprev,rec);
+					} else if (rec) {
+						rowdiags.prepend(rec);
+					}
 					break;
 				}
 			}
@@ -5321,6 +5429,10 @@ static SQLRETURN SQLR_Fetch(SQLHSTMT statementhandle,
 				}
 			}
 		}
+	}
+
+	if (rowdiags.getCount()) {
+		SQLR_STMTSetDiagRecords(stmt,&rowdiags);
 	}
 
 	// the fetch fails only if every row failed
@@ -5397,7 +5509,7 @@ SQLRETURN SQL_API SQLFetchScroll(SQLHSTMT statementhandle,
 	// for now we only support SQL_FETCH_NEXT
 	if (fetchorientation!=SQL_FETCH_NEXT) {
 		debugPrintf("  invalid fetchorientation\n");
-		SQLR_SetSqlState(stmt->sqlstate,"HY106");
+		SQLR_STMTSetError(stmt,NULL,0,"HY106");
 		return SQL_ERROR;
 	}
 
@@ -5474,6 +5586,7 @@ static SQLRETURN SQLR_SQLFreeHandle(SQLSMALLINT handletype, SQLHANDLE handle) {
 			delete stmt->impparamdesc;
 			delete[] stmt->coloffsets;
 			delete[] stmt->error;
+			SQLR_STMTFreeDiagRecords(stmt);
 			delete[] stmt->name;
 			delete stmt->cur;
 			delete stmt;
@@ -6456,15 +6569,39 @@ static const char *odbc3states[]={
 	"IM008","IM010","IM011","IM012",NULL
 };
 
-// what SQL_DIAG_SQLSTATE answers, falling back the same way
-// SQLR_SQLGetDiagRec does, so the two agree - backends that supply no
-// sqlstate leave it empty
 static const char *diagFieldSqlState(const char *sqlstate,
 					const char *error) {
 	if (!charstring::isNullOrEmpty(sqlstate)) {
 		return sqlstate;
 	}
 	return (charstring::isNullOrEmpty(error))?"00000":"HY000";
+}
+
+// copies diagnostic record "recnumber" of the statement into "rec",
+// returns false if there is no such record
+static bool SQLR_STMTGetDiagRecord(STMT *stmt,
+					SQLSMALLINT recnumber,
+					diagrecord *rec) {
+
+	// a fetch's records
+	if (stmt->diagrecordcount) {
+		if (recnumber>stmt->diagrecordcount) {
+			return false;
+		}
+		*rec=stmt->diagrecords[(recnumber>1)?recnumber-1:0];
+		return true;
+	}
+
+	// the single record
+	if (recnumber>1) {
+		return false;
+	}
+	rec->error=stmt->error;
+	rec->errn=stmt->errn;
+	charstring::copy(rec->sqlstate,stmt->sqlstate);
+	rec->rownumber=SQL_NO_ROW_NUMBER;
+	rec->columnnumber=SQL_NO_COLUMN_NUMBER;
+	return true;
 }
 
 SQLRETURN SQL_API SQLGetDiagField(SQLSMALLINT handletype,
@@ -6478,16 +6615,18 @@ SQLRETURN SQL_API SQLGetDiagField(SQLSMALLINT handletype,
 
 	debugPrintf("  recnumber: %d\n",(int)recnumber);
 
-	// SQL Relay doesn't have more than 1 error record
-	if (recnumber>1) {
+	// only statements have more than 1 error record
+	if (recnumber>1 && handletype!=SQL_HANDLE_STMT) {
 		return SQL_NO_DATA;
 	}
 
 	union {
 		const char	*strval;
 		SQLLEN		lenval;
+		SQLINTEGER	intval;
 	} val;
 	int16_t	type=-1;
+	diagrecord	rec;
 
 	switch (handletype) {
 		case SQL_HANDLE_ENV:
@@ -6602,14 +6741,56 @@ SQLRETURN SQL_API SQLGetDiagField(SQLSMALLINT handletype,
 					val.lenval=stmt->cur->affectedRows();
 					type=1;
 					break;
+				case SQL_DIAG_NUMBER:
+					// the single record counts only if it
+					// holds an error or a warning
+					val.intval=stmt->diagrecordcount;
+					if (!val.intval) {
+						val.intval=(charstring::compare(
+							diagFieldSqlState(
+								stmt->sqlstate,
+								stmt->error),
+							"00000"))?1:0;
+					}
+					debugPrintf("  diagidentifier: "
+						"SQL_DIAG_NUMBER: %d\n",
+						(int)val.intval);
+					type=2;
+					break;
 				case SQL_DIAG_SQLSTATE:
+					if (!SQLR_STMTGetDiagRecord(stmt,
+							recnumber,&rec)) {
+						return SQL_NO_DATA;
+					}
 					val.strval=diagFieldSqlState(
-							stmt->sqlstate,
-							stmt->error);
+							rec.sqlstate,
+							rec.error);
 					debugPrintf("  diagidentifier: "
 						"SQL_DIAG_SQLSTATE: %s\n",
 						val.strval);
 					type=0;
+					break;
+				case SQL_DIAG_ROW_NUMBER:
+					if (!SQLR_STMTGetDiagRecord(stmt,
+							recnumber,&rec)) {
+						return SQL_NO_DATA;
+					}
+					val.lenval=rec.rownumber;
+					debugPrintf("  diagidentifier: "
+						"SQL_DIAG_ROW_NUMBER: %lld\n",
+						(int64_t)val.lenval);
+					type=1;
+					break;
+				case SQL_DIAG_COLUMN_NUMBER:
+					if (!SQLR_STMTGetDiagRecord(stmt,
+							recnumber,&rec)) {
+						return SQL_NO_DATA;
+					}
+					val.intval=rec.columnnumber;
+					debugPrintf("  diagidentifier: "
+						"SQL_DIAG_COLUMN_NUMBER: %d\n",
+						(int)val.intval);
+					type=2;
 					break;
 				case SQL_DIAG_CURSOR_ROW_COUNT:
 					val.lenval=
@@ -6687,6 +6868,16 @@ SQLRETURN SQL_API SQLGetDiagField(SQLSMALLINT handletype,
 						"(not copying out lenval)\n");
 			}
 			break;
+		case 2:
+			debugPrintf("  intval: %d\n",(int)val.intval);
+			valuelength=sizeof(SQLINTEGER);
+			if (diaginfo) {
+				*((SQLINTEGER *)diaginfo)=val.intval;
+			} else {
+				debugPrintf("  NULL diaginfo "
+						"(not copying out intval)\n");
+			}
+			break;
 	}
 	debugPrintf("  valuelength: %d\n",(int)valuelength);
 	if (stringlength) {
@@ -6711,8 +6902,8 @@ static SQLRETURN SQLR_SQLGetDiagRec(SQLSMALLINT handletype,
 
 	debugPrintf("  recnumber: %d\n",(int)recnumber);
 
-	// SQL Relay doesn't have more than 1 error record
-	if (recnumber>1) {
+	// only statements have more than 1 error record
+	if (recnumber>1 && handletype!=SQL_HANDLE_STMT) {
 		return SQL_NO_DATA;
 	}
 
@@ -6720,6 +6911,7 @@ static SQLRETURN SQLR_SQLGetDiagRec(SQLSMALLINT handletype,
 	const char	*error=NULL;
 	const char	*sqlst=NULL;
 	SQLINTEGER	errn=0;
+	diagrecord	rec;
 
 	switch (handletype) {
 		case SQL_HANDLE_ENV:
@@ -6756,9 +6948,12 @@ static SQLRETURN SQLR_SQLGetDiagRec(SQLSMALLINT handletype,
 				debugPrintf("  NULL stmt handle\n");
 				return SQL_INVALID_HANDLE;
 			}
-			error=stmt->error;
-			errn=stmt->errn;
-			sqlst=stmt->sqlstate;
+			if (!SQLR_STMTGetDiagRecord(stmt,recnumber,&rec)) {
+				return SQL_NO_DATA;
+			}
+			error=rec.error;
+			errn=rec.errn;
+			sqlst=rec.sqlstate;
 			}
 			break;
 		case SQL_HANDLE_DESC:

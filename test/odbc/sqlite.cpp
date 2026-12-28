@@ -7312,6 +7312,144 @@ int main(int argc, char **argv) {
 			stdoutput.printf("\n");
 		}
 	}
+
+	#if (ODBCVER >= 0x0300)
+	// numeric fetch of a rowset in which rows fail or warn; each row's
+	// diagnostic records stay, ordered by row, an error first within a row
+	struct numericrowsetrecord {
+		const char	*sqlstate;
+		SQLLEN		row;
+		SQLINTEGER	column;
+	};
+	struct numericrowsetcase {
+		const char		*name;
+		const char		*query;
+		SQLRETURN		result;
+		SQLULEN			rowsfetched;
+		SQLUSMALLINT		rowstatus[3];
+		SQLINTEGER		recordcount;
+		numericrowsetrecord	records[4];
+	};
+	numericrowsetcase	numericrowsetcases[]={
+		// a row error, then a row that only warns
+		{ "error then warning",
+			"select 'ab','abc' "
+			"union all select 'abcdef','42'",
+			SQL_SUCCESS_WITH_INFO,2,
+			{ SQL_ROW_ERROR,SQL_ROW_SUCCESS_WITH_INFO,
+				SQL_ROW_NOROW },
+			2,
+			{ { "22018",1,2 },{ "01004",2,1 } } },
+		// the last row warns on column 1 and fails on column 2
+		{ "error, warning, then warning and error",
+			"select 'ab','abc' "
+			"union all select 'abcdef','42' "
+			"union all select 'ghijkl',"
+			"'999999999999999999999999999999999999999'",
+			SQL_SUCCESS_WITH_INFO,3,
+			{ SQL_ROW_ERROR,SQL_ROW_SUCCESS_WITH_INFO,
+				SQL_ROW_ERROR },
+			4,
+			{ { "22018",1,2 },{ "01004",2,1 },
+				{ "22003",3,2 },{ "01004",3,1 } } }
+	};
+
+	// fetch 3 rows at a time, bound by column
+	SQLUSMALLINT		rowsetstatus[3];
+	SQLULEN			rowsetfetched=0;
+	SQLCHAR			rowsetchars[3][4];
+	SQLLEN			rowsetcharsind[3];
+	SQL_NUMERIC_STRUCT	rowsetnums[3];
+	SQLLEN			rowsetnumsind[3];
+	erg=SQLSetStmtAttr(stmt,SQL_ATTR_ROW_ARRAY_SIZE,
+				(SQLPOINTER)(uintptr_t)3,0);
+	assertSuccessStmt(stmt,erg);
+	erg=SQLSetStmtAttr(stmt,SQL_ATTR_ROW_STATUS_PTR,
+				(SQLPOINTER)rowsetstatus,0);
+	assertSuccessStmt(stmt,erg);
+	erg=SQLSetStmtAttr(stmt,SQL_ATTR_ROWS_FETCHED_PTR,
+				(SQLPOINTER)&rowsetfetched,0);
+	assertSuccessStmt(stmt,erg);
+	for (size_t i=0;
+		i<sizeof(numericrowsetcases)/sizeof(numericrowsetcases[0]);
+		i++) {
+
+		numericrowsetcase	*rc=&numericrowsetcases[i];
+		stdoutput.printf("  rowset, %s: ",rc->name);
+		SQLFreeStmt(stmt,SQL_CLOSE);
+		SQLFreeStmt(stmt,SQL_UNBIND);
+		SQLFreeStmt(stmt,SQL_RESET_PARAMS);
+		erg=SQLExecDirect(stmt,(SQLCHAR *)rc->query,SQL_NTS);
+		assertSuccessStmt(stmt,erg);
+		erg=SQLBindCol(stmt,1,SQL_C_CHAR,rowsetchars,
+				sizeof(rowsetchars[0]),rowsetcharsind);
+		assertSuccessStmt(stmt,erg);
+		erg=SQLBindCol(stmt,2,SQL_C_NUMERIC,rowsetnums,
+				sizeof(rowsetnums[0]),rowsetnumsind);
+		assertSuccessStmt(stmt,erg);
+		erg=SQLFetch(stmt);
+		assertEqualStmt(stmt,(int)erg,(int)rc->result);
+		assertEqualStmt(stmt,(int)rowsetfetched,(int)rc->rowsfetched);
+		for (int r=0; r<3; r++) {
+			assertEqualStmt(stmt,(int)rowsetstatus[r],
+						(int)rc->rowstatus[r]);
+		}
+
+		// each record by record number, then no more
+		SQLINTEGER	recordcount=0;
+		erg=SQLGetDiagField(SQL_HANDLE_STMT,stmt,0,SQL_DIAG_NUMBER,
+						&recordcount,0,NULL);
+		assertSuccessStmt(stmt,erg);
+		assertEqualStmt(stmt,(int)recordcount,(int)rc->recordcount);
+		for (SQLSMALLINT rec=1; rec<=rc->recordcount; rec++) {
+			numericrowsetrecord	*rr=&rc->records[rec-1];
+			SQLCHAR		sqlstate[6];
+			SQLINTEGER	nativeerror;
+			SQLCHAR		msgtext[1024];
+			SQLSMALLINT	msgtextlen;
+			sqlstate[0]='\0';
+			erg=SQLGetDiagRec(SQL_HANDLE_STMT,stmt,rec,
+					sqlstate,&nativeerror,
+					msgtext,sizeof(msgtext),&msgtextlen);
+			assertEqualStmt(stmt,(int)erg,(int)SQL_SUCCESS);
+			assertEqualStmt(stmt,(const char *)sqlstate,
+							rr->sqlstate);
+			SQLLEN	rownumber=0;
+			erg=SQLGetDiagField(SQL_HANDLE_STMT,stmt,rec,
+						SQL_DIAG_ROW_NUMBER,
+						&rownumber,0,NULL);
+			assertEqualStmt(stmt,(int)erg,(int)SQL_SUCCESS);
+			assertEqualStmt(stmt,(int)rownumber,(int)rr->row);
+			SQLINTEGER	columnnumber=0;
+			erg=SQLGetDiagField(SQL_HANDLE_STMT,stmt,rec,
+						SQL_DIAG_COLUMN_NUMBER,
+						&columnnumber,0,NULL);
+			assertEqualStmt(stmt,(int)erg,(int)SQL_SUCCESS);
+			assertEqualStmt(stmt,(int)columnnumber,
+						(int)rr->column);
+		}
+		SQLCHAR		sqlstate[6];
+		SQLINTEGER	nativeerror;
+		SQLCHAR		msgtext[1024];
+		SQLSMALLINT	msgtextlen;
+		erg=SQLGetDiagRec(SQL_HANDLE_STMT,stmt,rc->recordcount+1,
+					sqlstate,&nativeerror,
+					msgtext,sizeof(msgtext),&msgtextlen);
+		assertEqualStmt(stmt,(int)erg,(int)SQL_NO_DATA);
+		stdoutput.printf("\n");
+	}
+
+	// back to 1 row at a time
+	SQLFreeStmt(stmt,SQL_CLOSE);
+	SQLFreeStmt(stmt,SQL_UNBIND);
+	erg=SQLSetStmtAttr(stmt,SQL_ATTR_ROW_ARRAY_SIZE,
+				(SQLPOINTER)(uintptr_t)1,0);
+	assertSuccessStmt(stmt,erg);
+	erg=SQLSetStmtAttr(stmt,SQL_ATTR_ROW_STATUS_PTR,NULL,0);
+	assertSuccessStmt(stmt,erg);
+	erg=SQLSetStmtAttr(stmt,SQL_ATTR_ROWS_FETCHED_PTR,NULL,0);
+	assertSuccessStmt(stmt,erg);
+	#endif
 	stdoutput.printf("\n");
 
 
