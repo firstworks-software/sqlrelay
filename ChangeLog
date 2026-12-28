@@ -3021,8 +3021,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - fixed windows mail notifications removing the message file before the
   mail agent read it, when setWaitForChildren(true) closed the spawn handle
 - fixed sqlr-start -wait to check all enabled listeners and exit 1 on failure
-- fixed a double free of numeric, interval and GUID input binds in the
-  ODBC driver
+- fixed a double free of numeric, interval and GUID input binds, and
+  wrong numeric input bind values, in the ODBC driver
 - fixed the ODBC driver leaking SQLBindCol's column bind on rebind,
   SQL_UNBIND and statement free
 

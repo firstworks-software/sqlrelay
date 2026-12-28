@@ -7027,6 +7027,68 @@ int main(int argc, char **argv) {
 
 
 
+	// numeric input bind
+	stdoutput.printf("NUMERIC INPUT BIND: \n");
+	struct numericcase {
+		SQLCHAR		precision;
+		SQLSCHAR	scale;
+		SQLCHAR		sign;
+		SQLCHAR		val[SQL_MAX_NUMERIC_LEN];
+		const char	*expected;
+	};
+	numericcase	numericcases[]={
+		// 123.45
+		{ 5,2,1,{ 0x39,0x30 },"123.45" },
+		// -123.45
+		{ 5,2,0,{ 0x39,0x30 },"-123.45" },
+		// 0.05
+		{ 3,2,1,{ 0x05 },"0.05" },
+		// 42
+		{ 2,0,1,{ 0x2a },"42" },
+		// 12345678901234567890123, uses the high val bytes
+		{ 23,0,1,{ 0xcb,0x44,0x42,0x71,0x76,0x4e,0xb6,0x42,
+				0x9d,0x02 },"12345678901234567890123" }
+	};
+	for (size_t i=0; i<sizeof(numericcases)/sizeof(numericcases[0]); i++) {
+		SQLFreeStmt(stmt,SQL_CLOSE);
+		SQLFreeStmt(stmt,SQL_UNBIND);
+		SQLFreeStmt(stmt,SQL_RESET_PARAMS);
+		if (issqlrelay) {
+			erg=SQLPrepare(stmt,(SQLCHAR *)"select :1",SQL_NTS);
+		} else {
+			erg=SQLPrepare(stmt,(SQLCHAR *)"select ?",SQL_NTS);
+		}
+		assertSuccessStmt(stmt,erg);
+		SQL_NUMERIC_STRUCT	numval;
+		bytestring::zero(&numval,sizeof(numval));
+		numval.precision=numericcases[i].precision;
+		numval.scale=numericcases[i].scale;
+		numval.sign=numericcases[i].sign;
+		bytestring::copy(numval.val,numericcases[i].val,
+						SQL_MAX_NUMERIC_LEN);
+		SQLLEN	numvallen=sizeof(numval);
+		erg=SQLBindParameter(stmt,1,SQL_PARAM_INPUT,
+					SQL_C_NUMERIC,SQL_NUMERIC,
+					numericcases[i].precision,
+					numericcases[i].scale,
+					(SQLPOINTER)&numval,
+					numvallen,&numvallen);
+		assertSuccessStmt(stmt,erg);
+		erg=SQLExecute(stmt);
+		assertSuccessStmt(stmt,erg);
+		char	numout[64];
+		SQLLEN	numoutind=0;
+		erg=SQLBindCol(stmt,1,SQL_C_CHAR,
+				numout,sizeof(numout),&numoutind);
+		assertSuccessStmt(stmt,erg);
+		erg=SQLFetch(stmt);
+		assertSuccessStmt(stmt,erg);
+		assertEqualStmt(stmt,numout,numericcases[i].expected);
+	}
+	stdoutput.printf("\n");
+
+
+
 	// bind before prepare
 	stdoutput.printf("BIND BEFORE PREPARE: \n");
 

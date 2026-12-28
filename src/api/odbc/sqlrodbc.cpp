@@ -14362,44 +14362,61 @@ static const char *SQLR_BuildNumeric(STMT *stmt,
 					SQL_NUMERIC_STRUCT *ns) {
 	debugFunction();
 
-	// Get the numeric array as a base-10 number. It should be OK to
-	// convert it to a 64-bit integer as SQL_MAX_NUMERIC_LEN should be 16
-	// or less.
-	//
-	//  A number is stored in the val field of the SQL_NUMERIC_STRUCT
-	//  structure as a scaled integer, in little endian mode (the leftmost
-	//  byte being the least-significant byte). For example, the number
-	//  10.001 base 10, with a scale of 4, is scaled to an integer of
-	//  100010. Because this is 186AA in hexadecimal format, the value in
-	//  SQL_NUMERIC_STRUCT would be "AA 86 01 00 00 ... 00", with the number
-	//  of bytes defined by the SQL_MAX_NUMERIC_LEN #define...
-	uint64_t	num=0;
-	for (int8_t i=SQL_MAX_NUMERIC_LEN; i>=0; i--) {
-		num=num*16+ns->val[i];
+	// The value is an unsigned, little-endian, scaled integer of
+	// SQL_MAX_NUMERIC_LEN bytes, so 10.001 with a scale of 4 is 100010,
+	// or "AA 86 01 00 ... 00".  It can be wider than 64 bits, so the
+	// digits come from long division of the whole array by 10.
+	unsigned char	val[SQL_MAX_NUMERIC_LEN];
+	bytestring::copy(val,ns->val,SQL_MAX_NUMERIC_LEN);
+
+	// get the digits, least significant first
+	char		digits[SQL_MAX_NUMERIC_LEN*3];
+	uint16_t	digitcount=0;
+	bool		remaining=true;
+	while (remaining) {
+		uint16_t	remainder=0;
+		remaining=false;
+		for (int16_t i=SQL_MAX_NUMERIC_LEN-1; i>=0; i--) {
+			uint16_t	current=(remainder<<8)|val[i];
+			val[i]=current/10;
+			remainder=current%10;
+			if (val[i]) {
+				remaining=true;
+			}
+		}
+		digits[digitcount++]=remainder+'0';
+	}
+	bool	iszero=(digitcount==1 && digits[0]=='0');
+
+	// pad to at least one digit left of the decimal point
+	int16_t		scale=ns->scale;
+	uint16_t	padded=digitcount;
+	if (scale>0 && padded<scale+1) {
+		padded=scale+1;
 	}
 
-	// build up a string from that number
-	uint8_t	size=ns->precision+ns->sign+((ns->scale>0)?1:0);
-	char	*string=new char[size+1];
-	string[size]='\0';
-	uint8_t	index=size-1;
-	for (uint8_t i=0; i<ns->scale; i++) {
-		string[index]=num%10+'0';
-		num=num/10;
-		index--;
+	// a negative scale means trailing zeros
+	uint16_t	zeros=(scale<0 && !iszero)?-scale:0;
+
+	// sign 1 is positive, 0 is negative
+	bool	negative=(!ns->sign && !iszero);
+
+	// build up the string
+	char	*string=new char[negative+padded+(scale>0)+zeros+1];
+	char	*ptr=string;
+	if (negative) {
+		*ptr++='-';
 	}
-	if (ns->scale) {
-		string[index]='.';
+	for (uint16_t i=padded; i>0; i--) {
+		if (scale>0 && i==scale) {
+			*ptr++='.';
+		}
+		*ptr++=(i>digitcount)?'0':digits[i-1];
 	}
-	uint8_t	tens=ns->precision-ns->scale;
-	for (uint8_t i=0; i<tens; i++) {
-		string[index]=num%10+'0';
-		num=num/10;
-		index--;
+	for (uint16_t i=0; i<zeros; i++) {
+		*ptr++='0';
 	}
-	if (ns->sign) {
-		string[index]='-';
-	}
+	*ptr='\0';
 
 	// hang on to that string
 	char	*data=NULL;
