@@ -19,7 +19,7 @@ mvccrud.cgi: mvccrud.cpp mvccrud.$(OBJ)
 	$(LTLINK) $(LINK) $(LDFLAGS) $(OUT)$@$(EXE) mvccrud.$(OBJ) $(CPPTESTLIBS)
 
 mvccrud-apache.$(OBJ): mvccrud.cpp
-	$(LTCOMPILE) $(CXX) $(CXXFLAGS) $(CXXSTD) $(CPPTESTCPPFLAGS) `rudiments-config --apache-cflags` -DAPACHE $(COMPILE) $< $(OUT)$@
+	$(LTCOMPILE) $(CXX) $(CXXFLAGS) $(CXXSTD) $(CPPTESTCPPFLAGS) $(APACHEINCLUDES) -DAPACHE $(COMPILE) $< $(OUT)$@
 
 mod_mvccrud.$(LIBEXT): mvccrud.cpp mvccrud-apache.$(OBJ)
 	$(LTLINK) $(LINK) $(OUT)$@ mvccrud-apache.$(OBJ) $(LDFLAGS) $(CPPTESTLIBS) -lrudiments-apache $(APACHELINKFLAGS)
