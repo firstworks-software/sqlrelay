@@ -9,6 +9,7 @@
 	#include <rudiments/unixsocketclient.h>
 	#include <rudiments/snooze.h>
 	#include <rudiments/error.h>
+	#include <rudiments/file.h>
 #endif
 #include <rudiments/stdio.h>
 #include <config.h>
@@ -391,11 +392,53 @@ static bool connectToListener(domnode *ln) {
 	return connected;
 }
 
+static bool pidFileProcessIsRunning(const char *pidfile) {
+
+	// a stale pid file doesn't count
+	int64_t	pid=process::checkForPidFile(pidfile);
+	if (pid<=0) {
+		return false;
+	}
+	if (process::sendSignal(pid,0)) {
+		return true;
+	}
+
+	// a process owned by someone else is still running
+	return (error::getErrorNumber()==EPERM);
+}
+
+static void removeStaleListeningFile(sqlrpaths *sqlrpth,
+					const char *thisid) {
+
+	// a running listener keeps its file
+	char	*pidfile=NULL;
+	charstring::printf(&pidfile,"%ssqlr-listener-%s.pid",
+					sqlrpth->getPidDir(),thisid);
+	bool	running=pidFileProcessIsRunning(pidfile);
+	delete[] pidfile;
+	if (running) {
+		return;
+	}
+
+	// a killed listener leaves its file behind
+	char	*listeningfile=NULL;
+	charstring::printf(&listeningfile,"%s%s.listening",
+					sqlrpth->getIpcDir(),thisid);
+	file::remove(listeningfile);
+	delete[] listeningfile;
+}
+
 static bool waitForInstance(sqlrpaths *sqlrpth,
 				sqlrconfig *cfg,
 				const char *thisid) {
 
 	stdoutput.printf("\nWaiting for instance...\n");
+
+	// the listener writes this file once it's listening, so we don't
+	// mistake some other process on one of its ports for the listener
+	char	*listeningfile=NULL;
+	charstring::printf(&listeningfile,"%s%s.listening",
+					sqlrpth->getIpcDir(),thisid);
 
 	bool	retval=false;
 	for (uint16_t i=0; !retval && i<30; i++) {
@@ -403,6 +446,10 @@ static bool waitForInstance(sqlrpaths *sqlrpth,
 		// wait a second and try again
 		if (i) {
 			snooze::macrosnooze(1);
+		}
+
+		if (!pidFileProcessIsRunning(listeningfile)) {
+			continue;
 		}
 
 		// try each enabled listener
@@ -421,26 +468,19 @@ static bool waitForInstance(sqlrpaths *sqlrpth,
 		// they aren't.
 	}
 
+	delete[] listeningfile;
+
 	if (retval) {
 		stdoutput.printf("Instance is ready.\n");
 		return true;
 	}
 
-	// check for a running listener, a stale pid file doesn't count
+	// check for a running listener
 	char	*pidfile=NULL;
 	charstring::printf(&pidfile,"%ssqlr-listener-%s.pid",
 					sqlrpth->getPidDir(),thisid);
-	int64_t	listenerpid=process::checkForPidFile(pidfile);
+	bool	listenerrunning=pidFileProcessIsRunning(pidfile);
 	delete[] pidfile;
-	bool	listenerrunning=false;
-	if (listenerpid>0) {
-		listenerrunning=process::sendSignal(listenerpid,0);
-		if (!listenerrunning) {
-			// a process owned by someone else is still running
-			listenerrunning=
-				(error::getErrorNumber()==EPERM);
-		}
-	}
 
 	if (listenerrunning) {
 		stdoutput.printf("Instance is not accepting client "
@@ -597,6 +637,12 @@ int main(int argc, const char **argv) {
 
 		// get the id
 		char	*thisid=node->getValue();
+
+		#ifndef _WIN32
+		if (wait) {
+			removeStaleListeningFile(&sqlrpth,thisid);
+		}
+		#endif
 
 		// load the configuration and
 		// start listener, connections and scaler

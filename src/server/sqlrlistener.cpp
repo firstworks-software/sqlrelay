@@ -58,6 +58,7 @@ class sqlrlistenerprivate {
 		uint64_t	_listenertimeout;
 
 		char		*_pidfile;
+		char		*_listeningfile;
 
 		sqlrcmdline	*_cmdl;
 		sqlrpaths	*_sqlrpth;
@@ -130,6 +131,7 @@ sqlrlistener::sqlrlistener() : sqlrserverbase() {
 	pvt->_idfilename=NULL;
 
 	pvt->_pidfile=NULL;
+	pvt->_listeningfile=NULL;
 	pvt->_sqlrpth=NULL;
 
 	pvt->_debug=false;
@@ -187,9 +189,13 @@ sqlrlistener::~sqlrlistener() {
 			}
 		}
 		if (pvt->_pidfile) {
+			if (pvt->_listeningfile) {
+				file::remove(pvt->_listeningfile);
+			}
 			file::remove(pvt->_pidfile);
 		}
 	}
+	delete[] pvt->_listeningfile;
 	if (pvt->_initialized) {
 		cleanUp();
 	}
@@ -1094,6 +1100,13 @@ bool sqlrlistener::listen() {
 	if (!listenOnClientSockets()) {
 		return false;
 	}
+
+	// tell sqlr-start -wait that we're accepting client connections
+	charstring::printf(&pvt->_listeningfile,"%s%s.listening",
+					pvt->_sqlrpth->getIpcDir(),
+					pvt->_cmdl->getId());
+	process::createPidFile(pvt->_listeningfile,
+				permissions::getOwnerReadWrite());
 
 	for (;;) {
 

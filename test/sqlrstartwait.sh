@@ -5,12 +5,13 @@
 # checks that sqlr-start -wait reports Instance is ready., and exits 0, for a
 # sqlrclient listener with only a port next to a mysql listener with a port
 # and a socket, and that it exits 1 when the instance never accepts client
-# connections or its listener never starts (#11032).  this doesn't go through
-# test.sh.  it starts three instances of its own, from a config of its own, on
-# ports from freeport and with a localstatedir of its own, so it can run beside
-# a test.sh run
+# connections or its listener never starts (#11032), or when another process
+# holds its port, even if a stale listening file names a running process
+# (#11141).  this doesn't go through test.sh.  it starts five
+# instances of its own, from a config of its own, on ports from freeport and
+# with a localstatedir of its own, so it can run beside a test.sh run
 #
-# takes about 35 seconds, nearly all of it the 30 second wait for the two
+# takes about 35 seconds, nearly all of it the 30 second wait for the four
 # instances that never are ready, which run at the same time
 
 TESTDIR=`cd \`dirname $0\` && pwd`
@@ -23,6 +24,8 @@ MAKE=${MAKE:-make}
 READYID=sw1
 FAILID=sw2
 STALEID=sw3
+HELDID=sw4
+LEFTID=sw5
 
 # stop the instances and remove everything this made
 cleanup() {
@@ -30,7 +33,7 @@ cleanup() {
 	then
 		if ( test -f "$WORKDIR/test.conf" )
 		then
-			for id in $READYID $FAILID $STALEID
+			for id in $READYID $FAILID $STALEID $HELDID $LEFTID
 			do
 				$SQLRBINDIR/sqlr-stop $PATHOPTS -config $WORKDIR/test.conf -id $id > /dev/null 2>&1
 			done
@@ -87,7 +90,9 @@ fi
 # the first instance listens on a port with sqlrclient, and on a port and a
 # socket with mysql.  the second logs in to a database in a directory that
 # doesn't exist.  the third has a good database, but a stale listener pid file
-# keeps its listener from starting
+# keeps its listener from starting.  the fourth has a good database, but the
+# first instance holds its port.  the fifth is the same, but a listening file
+# that a killed listener left behind names a process that is running
 cat > $WORKDIR/test.conf << EOF
 <?xml version="1.0"?>
 <instances>
@@ -114,6 +119,22 @@ cat > $WORKDIR/test.conf << EOF
 		</listeners>
 		<connections>
 			<connection string="db=$WORKDIR/stale.db"/>
+		</connections>
+	</instance>
+	<instance id="$HELDID" dbase="sqlite" connections="1">
+		<listeners>
+			<listener protocol="sqlrclient" port="$PORT1"/>
+		</listeners>
+		<connections>
+			<connection string="db=$WORKDIR/held.db"/>
+		</connections>
+	</instance>
+	<instance id="$LEFTID" dbase="sqlite" connections="1">
+		<listeners>
+			<listener protocol="sqlrclient" port="$PORT1"/>
+		</listeners>
+		<connections>
+			<connection string="db=$WORKDIR/left.db"/>
 		</connections>
 	</instance>
 </instances>
@@ -145,13 +166,21 @@ then
 fi
 echo $deadpid > $WORKDIR/lsd/run/sqlrelay/sqlr-listener-$STALEID.pid
 
-# an instance that can't log in to its database never is, and an instance with
-# a stale listener pid file never starts.  start both at once, so the two 30
-# second waits overlap
+# make a listening file that names a process that is running, this shell
+echo $$ > $WORKDIR/lsd/run/sqlrelay/$LEFTID.listening
+
+# an instance that can't log in to its database never is, an instance with a
+# stale listener pid file never starts, and an instance whose port another
+# process holds can't listen, whatever is left in its listening file.  start
+# all four at once, so the 30 second waits overlap
 $SQLRBINDIR/sqlr-start $PATHOPTS -config $WORKDIR/test.conf -id $FAILID -wait > $WORKDIR/fail.log 2>&1 &
 failpid=$!
 $SQLRBINDIR/sqlr-start $PATHOPTS -config $WORKDIR/test.conf -id $STALEID -wait > $WORKDIR/stale.log 2>&1 &
 stalepid=$!
+$SQLRBINDIR/sqlr-start $PATHOPTS -config $WORKDIR/test.conf -id $HELDID -wait > $WORKDIR/held.log 2>&1 &
+heldpid=$!
+$SQLRBINDIR/sqlr-start $PATHOPTS -config $WORKDIR/test.conf -id $LEFTID -wait > $WORKDIR/left.log 2>&1 &
+leftpid=$!
 wait $failpid
 status=$?
 if ( test "$status" -ne "1" )
@@ -184,11 +213,47 @@ if ( ! grep -q "Instance failed to start." $WORKDIR/stale.log )
 then
 	fail "stale pid file instance did not print Instance failed to start."
 fi
+wait $heldpid
+status=$?
+if ( test "$status" -ne "1" )
+then
+	fail "held port instance exited $status"
+fi
+if ( grep -q "Instance is ready." $WORKDIR/held.log )
+then
+	fail "held port instance printed Instance is ready."
+fi
+if ( ! grep -q "Instance failed to start." $WORKDIR/held.log )
+then
+	fail "held port instance did not print Instance failed to start."
+fi
+if ( ! grep -q "Could not listen on" $WORKDIR/held.log )
+then
+	fail "held port instance did not print Could not listen on"
+fi
+wait $leftpid
+status=$?
+if ( test "$status" -ne "1" )
+then
+	fail "left listening file instance exited $status"
+fi
+if ( grep -q "Instance is ready." $WORKDIR/left.log )
+then
+	fail "left listening file instance printed Instance is ready."
+fi
+if ( ! grep -q "Instance failed to start." $WORKDIR/left.log )
+then
+	fail "left listening file instance did not print Instance failed to start."
+fi
+if ( ! grep -q "Could not listen on" $WORKDIR/left.log )
+then
+	fail "left listening file instance did not print Could not listen on"
+fi
 
 # show what the failed checks saw
 if ( test "$failures" -ne "0" )
 then
-	cat $WORKDIR/ready.log $WORKDIR/fail.log $WORKDIR/stale.log
+	cat $WORKDIR/ready.log $WORKDIR/fail.log $WORKDIR/stale.log $WORKDIR/held.log $WORKDIR/left.log
 	echo "failed"
 	exit 1
 fi
