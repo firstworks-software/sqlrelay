@@ -61,7 +61,7 @@ mysql --host=sqlrserver --user=sqlruser --password=sqlrpassword --ssl
 }}}
 }}}
 
-(The "--ssl" option enables SSL/TLS encryption.  As !MySQL predates TLS, and originally used SSL, it's various SSL/TLS-related options all still begin with "--ssl".)
+(The "--ssl" option enables SSL/TLS encryption.  As !MySQL predates TLS, and originally used SSL, it's various SSL/TLS-related options all still begin with "--ssl".  Newer !MySQL clients use "--ssl-mode=REQUIRED" in place of "--ssl".)
 
 This establishes a TLS/SSL-encrypted session but does not validate the server's certificate or identity.  The session will only continue if the server's certificate is is well-formed and hasn't expired, '''but the client is still vulnerable to various attacks'''.
 
@@ -75,7 +75,7 @@ mysql --host=sqlrserver --user=sqlruser --password=sqlrpassword --ssl-verify-ser
 }}}
 }}}
 
-(The --ssl option is not necessary in this invocation, as the --ssl-verify-server-cert option implies it.)
+(The --ssl option is not necessary in this invocation, as the --ssl-verify-server-cert option implies it.  Newer !MySQL clients use "--ssl-mode=VERIFY_IDENTITY" with "--ssl-ca" in place of "--ssl-verify-server-cert".)
 
 If the server's certificate is self-signed, then the certificate authority won't be known to the system, but it's certificate may be specified by the tlsca parameter as follows:
 
@@ -87,9 +87,7 @@ mysql --host=sqlrserver --user=sqlruser --password=sqlrpassword --ssl-verify-ser
 
 (.pem files are specified in this example, but on Windows systems, .pfx file or Windows Certificate Store references must be used.  See [../tlsca.html The tlsca Parameter] for details.)
 
-This establishes a TLS/SSL-encrypted session with the server and validates the server's certificate, but does not validate the server's identity.  The session will only continue if the server's certificate is valid, '''but the client is still vulnerable to various attacks'''.
-
-Unfortunately, !MySQL/MariaDB doesn't currently support host or domain name validation, so at present, the server's certificate can be validated, but the server's identity cannot.
+This establishes a TLS/SSL-encrypted session with the server and validates both the server's certificate and the server's identity (its host name).  The session will only continue if the certificate is valid and the host name matches it.
 
 == Mutual Authentication ==
 
