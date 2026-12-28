@@ -3024,8 +3024,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - fixed a double free of numeric, interval and GUID input binds, and
   wrong numeric and GUID input bind values, in the ODBC driver
 - fixed the ODBC driver leaking SQLBindCol's column bind on rebind,
-  SQL_UNBIND and statement free, and a statement's error string on
-  statement free
+  SQL_UNBIND and statement free, and a statement's error string and
+  cursor name on statement free
 
 ### Security
 - fixed an authentication hole in the des password encryption module

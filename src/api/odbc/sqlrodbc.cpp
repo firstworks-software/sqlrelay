@@ -5315,6 +5315,7 @@ static SQLRETURN SQLR_SQLFreeHandle(SQLSMALLINT handletype, SQLHANDLE handle) {
 			delete stmt->impparamdesc;
 			delete[] stmt->coloffsets;
 			delete[] stmt->error;
+			delete[] stmt->name;
 			delete stmt->cur;
 			delete stmt;
 			return SQL_SUCCESS;
