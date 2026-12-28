@@ -3022,7 +3022,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - fixed windows mail notifications removing the message file before the
   mail agent read it, when setWaitForChildren(true) closed the spawn handle
 - fixed sqlr-start -wait to check all enabled listeners, ignore other
-  processes on their ports, and exit 1 on failure
+  processes on their ports, find a listener socket with a relative path,
+  and exit 1 on failure
 - fixed a double free of numeric, interval and GUID input binds, and
   wrong numeric values, GUID input bind values, SQL_C_NUMERIC fetches
   and truncated character fetch status, and rowset fetch, parameter

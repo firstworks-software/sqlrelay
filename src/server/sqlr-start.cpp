@@ -346,10 +346,20 @@ static bool connectToListener(domnode *ln) {
 	const char	*sock=ln->getAttributeValue("socket");
 	if (!charstring::isNullOrEmpty(sock)) {
 		unixsocketclient	s;
+
+		// The listener detaches to / before it binds, so a relative
+		// path is relative to /.
+		char	*abssock=NULL;
+		if (sock[0]!='/') {
+			charstring::printf(&abssock,"/%s",sock);
+			sock=abssock;
+		}
 		s.setFileName(sock);
 		s.setTimeoutSeconds(1);
 		s.setTimeoutMicroseconds(0);
-		if (s.connect()==RESULT_SUCCESS) {
+		bool	connected=(s.connect()==RESULT_SUCCESS);
+		delete[] abssock;
+		if (connected) {
 			return true;
 		}
 	}
