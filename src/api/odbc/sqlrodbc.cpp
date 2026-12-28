@@ -15049,11 +15049,16 @@ static SQLRETURN SQLR_InputOutputBindParameter(
 				parameterscale);
 			break;
 		case SQL_C_NUMERIC:
+			{
 			debugPrintf("  valuetype: SQL_C_NUMERIC\n");
+			const char	*numeric=SQLR_BuildNumeric(
+					stmt,parameternumber,
+					(SQL_NUMERIC_STRUCT *)parametervalue);
+			debugPrintf("  value: \"%s\"\n",numeric);
 			// bind as a string, the result will be parsed
 			stmt->cur->defineInputOutputBindString(parametername,
-						(const char *)parametervalue,
-								128);
+								numeric,128);
+			}
 			break;
 		case SQL_C_DATE:
 		case SQL_C_TYPE_DATE:

@@ -7173,6 +7173,77 @@ int main(int argc, char **argv) {
 
 
 
+	// numeric input/output bind
+	stdoutput.printf("NUMERIC INPUT/OUTPUT BIND: \n");
+	struct numericiocase {
+		const char	*text;
+		SQLCHAR		precision;
+		SQLSCHAR	scale;
+		SQLCHAR		sign;
+		SQLCHAR		val[SQL_MAX_NUMERIC_LEN];
+	};
+	numericiocase	numericiocases[]={
+		// 123.45
+		{ "123.45",5,2,1,{ 0x39,0x30 } },
+		// -123.45
+		{ "-123.45",5,2,0,{ 0x39,0x30 } },
+		// 0.05
+		{ "0.05",3,2,1,{ 0x05 } },
+		// 12345678901234567890123, uses the high val bytes
+		{ "12345678901234567890123",23,0,1,
+			{ 0xcb,0x44,0x42,0x71,0x76,0x4e,0xb6,0x42,
+				0x9d,0x02 } }
+	};
+	for (size_t i=0;
+		i<sizeof(numericiocases)/sizeof(numericiocases[0]);
+		i++) {
+		stdoutput.printf("  %s: ",numericiocases[i].text);
+		SQLFreeStmt(stmt,SQL_CLOSE);
+		SQLFreeStmt(stmt,SQL_UNBIND);
+		SQLFreeStmt(stmt,SQL_RESET_PARAMS);
+		if (issqlrelay) {
+			erg=SQLPrepare(stmt,(SQLCHAR *)"select :1",SQL_NTS);
+		} else {
+			erg=SQLPrepare(stmt,(SQLCHAR *)"select ?",SQL_NTS);
+		}
+		assertSuccessStmt(stmt,erg);
+
+		// fill the struct before the bind, which copies it
+		SQL_NUMERIC_STRUCT	numio;
+		bytestring::zero(&numio,sizeof(numio));
+		numio.precision=numericiocases[i].precision;
+		numio.scale=numericiocases[i].scale;
+		numio.sign=numericiocases[i].sign;
+		bytestring::copy(numio.val,numericiocases[i].val,
+						SQL_MAX_NUMERIC_LEN);
+		SQLLEN	numioind=sizeof(numio);
+		erg=SQLBindParameter(stmt,1,SQL_PARAM_INPUT_OUTPUT,
+					SQL_C_NUMERIC,SQL_NUMERIC,
+					numericiocases[i].precision,
+					numericiocases[i].scale,
+					(SQLPOINTER)&numio,
+					sizeof(numio),&numioind);
+		assertSuccessStmt(stmt,erg);
+		erg=SQLExecute(stmt);
+		assertSuccessStmt(stmt,erg);
+
+		// the value comes back as it went in
+		assertEqualStmt(stmt,(int)numio.precision,
+				(int)numericiocases[i].precision);
+		assertEqualStmt(stmt,(int)numio.scale,
+				(int)numericiocases[i].scale);
+		assertEqualStmt(stmt,(int)numio.sign,
+				(int)numericiocases[i].sign);
+		for (int b=0; b<SQL_MAX_NUMERIC_LEN; b++) {
+			assertEqualStmt(stmt,(int)numio.val[b],
+					(int)numericiocases[i].val[b]);
+		}
+		stdoutput.printf("\n");
+	}
+	stdoutput.printf("\n");
+
+
+
 	// guid input bind
 	stdoutput.printf("GUID INPUT BIND: \n");
 	struct guidcase {
