@@ -2852,8 +2852,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - fixed the ODBC driver reporting Column Size 32768 for an unsized
   LONGVARCHAR/LONGVARBINARY column instead of an effectively unlimited
   size (#10163)
-- fixed the ODBC driver ignoring SQL_ATTR_PARAMSET_SIZE and executing
-  array-bound parameters only once (#10176)
+- fixed the ODBC driver ignoring SQL_ATTR_PARAMSET_SIZE, executing
+  array-bound parameters only once, and not stepping output and
+  input/output parameter arrays by set (#10176)
 - fixed instances impersonating oracle via identity= reporting integer and
   numeric result-set columns using the real backend's native types
   instead of oracle NUMBER (#10179)

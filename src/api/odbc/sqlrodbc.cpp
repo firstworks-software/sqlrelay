@@ -3758,7 +3758,129 @@ static SQLLEN SQLR_FixedTypeSize(SQLSMALLINT valuetype) {
 	}
 }
 
-static SQLRETURN SQLR_FetchOutputBinds(SQLHSTMT statementhandle) {
+// returns the size of one element of a parameter's value array, which is how
+// far to step that array to get from one parameter set to the next
+static SQLLEN SQLR_ParamElementSize(SQLSMALLINT valuetype,
+					SQLLEN bufferlength) {
+
+	switch (valuetype) {
+
+		// for character and binary data, the buffer length is the
+		// element size, even when the data itself is shorter
+		case SQL_C_CHAR:
+		case SQL_C_BINARY:
+			return bufferlength;
+		default:
+			break;
+	}
+
+	// for everything else, an explicit buffer length still wins, but
+	// apps usually leave it 0 and rely on the fixed size of the type
+	if (bufferlength>0) {
+		return bufferlength;
+	}
+
+	switch (valuetype) {
+		case SQL_C_LONG:
+		case SQL_C_SLONG:
+		case SQL_C_ULONG:
+			return sizeof(SQLINTEGER);
+		case SQL_C_SHORT:
+		case SQL_C_SSHORT:
+		case SQL_C_USHORT:
+			return sizeof(SQLSMALLINT);
+		case SQL_C_TINYINT:
+		case SQL_C_STINYINT:
+		case SQL_C_UTINYINT:
+		case SQL_C_BIT:
+			return sizeof(SQLCHAR);
+		case SQL_C_SBIGINT:
+		case SQL_C_UBIGINT:
+			return 8;
+		case SQL_C_FLOAT:
+			return sizeof(SQLREAL);
+		case SQL_C_DOUBLE:
+			return sizeof(SQLDOUBLE);
+		case SQL_C_NUMERIC:
+			return sizeof(SQL_NUMERIC_STRUCT);
+		case SQL_C_DATE:
+		case SQL_C_TYPE_DATE:
+			return sizeof(DATE_STRUCT);
+		case SQL_C_TIME:
+		case SQL_C_TYPE_TIME:
+			return sizeof(TIME_STRUCT);
+		case SQL_C_TIMESTAMP:
+		case SQL_C_TYPE_TIMESTAMP:
+			return sizeof(TIMESTAMP_STRUCT);
+		case SQL_C_INTERVAL_YEAR:
+		case SQL_C_INTERVAL_MONTH:
+		case SQL_C_INTERVAL_DAY:
+		case SQL_C_INTERVAL_HOUR:
+		case SQL_C_INTERVAL_MINUTE:
+		case SQL_C_INTERVAL_SECOND:
+		case SQL_C_INTERVAL_YEAR_TO_MONTH:
+		case SQL_C_INTERVAL_DAY_TO_HOUR:
+		case SQL_C_INTERVAL_DAY_TO_MINUTE:
+		case SQL_C_INTERVAL_DAY_TO_SECOND:
+		case SQL_C_INTERVAL_HOUR_TO_MINUTE:
+		case SQL_C_INTERVAL_HOUR_TO_SECOND:
+		case SQL_C_INTERVAL_MINUTE_TO_SECOND:
+			return sizeof(SQL_INTERVAL_STRUCT);
+		case SQL_C_GUID:
+			return sizeof(SQLGUID);
+		default:
+			return bufferlength;
+	}
+}
+
+// steps "pv" and "ind" from a parameter's value and indicator arrays to the
+// elements for "paramset"
+static void SQLR_StepParam(STMT *stmt,
+				SQLULEN paramset,
+				SQLSMALLINT valuetype,
+				SQLLEN bufferlength,
+				SQLPOINTER *pv,
+				SQLLEN **ind) {
+
+	if (stmt->paramsetsize<=1) {
+		return;
+	}
+
+	SQLULEN	bindoffset=
+		(stmt->parambindoffsetptr)?*(stmt->parambindoffsetptr):0;
+
+	if (stmt->parambindtype) {
+
+		// row-wise: the attribute is the stride
+		SQLULEN	rowoffset=bindoffset+stmt->parambindtype*paramset;
+		if (*pv) {
+			*pv=(SQLPOINTER)((unsigned char *)*pv+rowoffset);
+		}
+		if (*ind) {
+			*ind=(SQLLEN *)((unsigned char *)*ind+rowoffset);
+		}
+
+	} else {
+
+		// column-wise: the value array steps by the parameter's own
+		// element size, the indicator array by sizeof(SQLLEN)
+		SQLLEN	elementsize=
+			SQLR_ParamElementSize(valuetype,bufferlength);
+		if (*pv && elementsize>0) {
+			*pv=(SQLPOINTER)((unsigned char *)*pv+
+					bindoffset+elementsize*paramset);
+		} else if (*pv) {
+			*pv=(SQLPOINTER)((unsigned char *)*pv+bindoffset);
+		}
+		if (*ind) {
+			*ind=(SQLLEN *)((unsigned char *)*ind+
+					bindoffset+sizeof(SQLLEN)*paramset);
+		}
+	}
+}
+
+static SQLRETURN SQLR_FetchOutputBinds(SQLHSTMT statementhandle,
+					SQLULEN paramset) {
 	debugFunction();
 
 	STMT	*stmt=(STMT *)statementhandle;
@@ -3769,8 +3891,12 @@ static SQLRETURN SQLR_FetchOutputBinds(SQLHSTMT statementhandle) {
 				stmt->outputbinds.getKeys()->getFirst();
 				node; node=node->getNext()) {
 
-		outputbind	*ob=
-			stmt->outputbinds.getValue(node->getValue());
+		// step to this parameter set's value and indicator
+		outputbind	sob=
+			*(stmt->outputbinds.getValue(node->getValue()));
+		SQLR_StepParam(stmt,paramset,sob.valuetype,sob.bufferlength,
+					&sob.parametervalue,&sob.strlen_or_ind);
+		outputbind	*ob=&sob;
 
 		// convert parameternumber to a string
 		char	*parametername=charstring::parseNumber(
@@ -4143,7 +4269,8 @@ static SQLRETURN SQLR_FetchOutputBinds(SQLHSTMT statementhandle) {
 	return retval;
 }
 
-static SQLRETURN SQLR_FetchInputOutputBinds(SQLHSTMT statementhandle) {
+static SQLRETURN SQLR_FetchInputOutputBinds(SQLHSTMT statementhandle,
+						SQLULEN paramset) {
 	debugFunction();
 
 	STMT	*stmt=(STMT *)statementhandle;
@@ -4154,8 +4281,12 @@ static SQLRETURN SQLR_FetchInputOutputBinds(SQLHSTMT statementhandle) {
 				stmt->inputoutputbinds.getKeys()->getFirst();
 				node; node=node->getNext()) {
 
-		outputbind	*ob=
-			stmt->inputoutputbinds.getValue(node->getValue());
+		// step to this parameter set's value and indicator
+		outputbind	sob=
+			*(stmt->inputoutputbinds.getValue(node->getValue()));
+		SQLR_StepParam(stmt,paramset,sob.valuetype,sob.bufferlength,
+					&sob.parametervalue,&sob.strlen_or_ind);
+		outputbind	*ob=&sob;
 
 		// convert parameternumber to a string
 		char	*parametername=charstring::parseNumber(
@@ -4509,14 +4640,14 @@ static SQLRETURN SQLR_FetchInputOutputBinds(SQLHSTMT statementhandle) {
 	return retval;
 }
 
-static SQLRETURN SQLR_FetchAllOutputBinds(STMT *stmt) {
+static SQLRETURN SQLR_FetchAllOutputBinds(STMT *stmt, SQLULEN paramset=0) {
 	debugFunction();
 
-	SQLRETURN	retval=SQLR_FetchOutputBinds(stmt);
+	SQLRETURN	retval=SQLR_FetchOutputBinds(stmt,paramset);
 	if (retval==SQL_ERROR) {
 		return retval;
 	}
-	SQLRETURN	ioretval=SQLR_FetchInputOutputBinds(stmt);
+	SQLRETURN	ioretval=SQLR_FetchInputOutputBinds(stmt,paramset);
 	return (ioretval==SQL_SUCCESS)?retval:ioretval;
 }
 
@@ -4632,80 +4763,6 @@ static SQLRETURN SQLR_InputOutputBindParameter(
 					SQLLEN bufferlength,
 					SQLLEN *strlen_or_ind);
 
-// returns the size of one element of a parameter's value array, which is how
-// far to step that array to get from one parameter set to the next
-static SQLLEN SQLR_ParamElementSize(inputbind *ib) {
-
-	switch (ib->valuetype) {
-
-		// for character and binary data, the buffer length is the
-		// element size, even when the data itself is shorter
-		case SQL_C_CHAR:
-		case SQL_C_BINARY:
-			return ib->bufferlength;
-		default:
-			break;
-	}
-
-	// for everything else, an explicit buffer length still wins, but
-	// apps usually leave it 0 and rely on the fixed size of the type
-	if (ib->bufferlength>0) {
-		return ib->bufferlength;
-	}
-
-	switch (ib->valuetype) {
-		case SQL_C_LONG:
-		case SQL_C_SLONG:
-		case SQL_C_ULONG:
-			return sizeof(SQLINTEGER);
-		case SQL_C_SHORT:
-		case SQL_C_SSHORT:
-		case SQL_C_USHORT:
-			return sizeof(SQLSMALLINT);
-		case SQL_C_TINYINT:
-		case SQL_C_STINYINT:
-		case SQL_C_UTINYINT:
-		case SQL_C_BIT:
-			return sizeof(SQLCHAR);
-		case SQL_C_SBIGINT:
-		case SQL_C_UBIGINT:
-			return 8;
-		case SQL_C_FLOAT:
-			return sizeof(SQLREAL);
-		case SQL_C_DOUBLE:
-			return sizeof(SQLDOUBLE);
-		case SQL_C_NUMERIC:
-			return sizeof(SQL_NUMERIC_STRUCT);
-		case SQL_C_DATE:
-		case SQL_C_TYPE_DATE:
-			return sizeof(DATE_STRUCT);
-		case SQL_C_TIME:
-		case SQL_C_TYPE_TIME:
-			return sizeof(TIME_STRUCT);
-		case SQL_C_TIMESTAMP:
-		case SQL_C_TYPE_TIMESTAMP:
-			return sizeof(TIMESTAMP_STRUCT);
-		case SQL_C_INTERVAL_YEAR:
-		case SQL_C_INTERVAL_MONTH:
-		case SQL_C_INTERVAL_DAY:
-		case SQL_C_INTERVAL_HOUR:
-		case SQL_C_INTERVAL_MINUTE:
-		case SQL_C_INTERVAL_SECOND:
-		case SQL_C_INTERVAL_YEAR_TO_MONTH:
-		case SQL_C_INTERVAL_DAY_TO_HOUR:
-		case SQL_C_INTERVAL_DAY_TO_MINUTE:
-		case SQL_C_INTERVAL_DAY_TO_SECOND:
-		case SQL_C_INTERVAL_HOUR_TO_MINUTE:
-		case SQL_C_INTERVAL_HOUR_TO_SECOND:
-		case SQL_C_INTERVAL_MINUTE_TO_SECOND:
-			return sizeof(SQL_INTERVAL_STRUCT);
-		case SQL_C_GUID:
-			return sizeof(SQLGUID);
-		default:
-			return ib->bufferlength;
-	}
-}
-
 static void SQLR_Bind(STMT *stmt, bool rebindinputs=true, SQLULEN paramset=0) {
 
 	// bail if there are no binds at all
@@ -4741,53 +4798,8 @@ static void SQLR_Bind(STMT *stmt, bool rebindinputs=true, SQLULEN paramset=0) {
 			// step to this parameter set's value and indicator
 			SQLPOINTER	pv=ib->parametervalue;
 			SQLLEN		*ind=ib->strlen_or_ind;
-			if (stmt->paramsetsize>1) {
-
-				SQLULEN	bindoffset=
-					(stmt->parambindoffsetptr)?
-					*(stmt->parambindoffsetptr):0;
-
-				if (stmt->parambindtype) {
-
-					// row-wise: the attribute is the stride
-					SQLULEN	rowoffset=bindoffset+
-						stmt->parambindtype*paramset;
-					if (pv) {
-						pv=(SQLPOINTER)
-							((unsigned char *)pv+
-								rowoffset);
-					}
-					if (ind) {
-						ind=(SQLLEN *)
-							((unsigned char *)ind+
-								rowoffset);
-					}
-
-				} else {
-
-					// column-wise: the value array steps by
-					// the parameter's own element size, the
-					// indicator array by sizeof(SQLLEN)
-					SQLLEN	elementsize=
-						SQLR_ParamElementSize(ib);
-					if (pv && elementsize>0) {
-						pv=(SQLPOINTER)
-							((unsigned char *)pv+
-							bindoffset+
-							elementsize*paramset);
-					} else if (pv) {
-						pv=(SQLPOINTER)
-							((unsigned char *)pv+
-								bindoffset);
-					}
-					if (ind) {
-						ind=(SQLLEN *)
-							((unsigned char *)ind+
-							bindoffset+
-							sizeof(SQLLEN)*paramset);
-					}
-				}
-			}
+			SQLR_StepParam(stmt,paramset,ib->valuetype,
+						ib->bufferlength,&pv,&ind);
 
 			// skip data-at-exec placeholders; data for those
 			// parameters is sent later via SQLParamData/SQLPutData
@@ -4824,6 +4836,12 @@ static void SQLR_Bind(STMT *stmt, bool rebindinputs=true, SQLULEN paramset=0) {
 			continue;
 		}
 
+		// step to this parameter set's value and indicator
+		SQLPOINTER	pv=ob->parametervalue;
+		SQLLEN		*ind=ob->strlen_or_ind;
+		SQLR_StepParam(stmt,paramset,ob->valuetype,
+					ob->bufferlength,&pv,&ind);
+
 		// bind the variable/value
 		SQLR_OutputBindParameter((SQLHSTMT)stmt,
 					ob->parameternumber,
@@ -4831,9 +4849,9 @@ static void SQLR_Bind(STMT *stmt, bool rebindinputs=true, SQLULEN paramset=0) {
 					ob->parametertype,
 					ob->lengthprecision,
 					ob->parameterscale,
-					ob->parametervalue,
+					pv,
 					ob->bufferlength,
-					ob->strlen_or_ind);
+					ind);
 	}
 
 	// input/output binds
@@ -4850,6 +4868,12 @@ static void SQLR_Bind(STMT *stmt, bool rebindinputs=true, SQLULEN paramset=0) {
 			continue;
 		}
 
+		// step to this parameter set's value and indicator
+		SQLPOINTER	pv=ob->parametervalue;
+		SQLLEN		*ind=ob->strlen_or_ind;
+		SQLR_StepParam(stmt,paramset,ob->valuetype,
+					ob->bufferlength,&pv,&ind);
+
 		// bind the variable/value
 		SQLR_InputOutputBindParameter((SQLHSTMT)stmt,
 					ob->parameternumber,
@@ -4857,9 +4881,9 @@ static void SQLR_Bind(STMT *stmt, bool rebindinputs=true, SQLULEN paramset=0) {
 					ob->parametertype,
 					ob->lengthprecision,
 					ob->parameterscale,
-					ob->parametervalue,
+					pv,
 					ob->bufferlength,
-					ob->strlen_or_ind);
+					ind);
 	}
 }
 
@@ -4911,8 +4935,35 @@ static void SQLR_SetResultSetBufferSize(STMT *stmt) {
 	stmt->cur->setResultSetBufferSize(rows);
 }
 
-// returns false if any input parameter that column-wise stepping would have to
-// step has no element size to step by
+// returns false if any of "binds" that column-wise stepping would have to step
+// has no element size to step by
+static bool SQLR_OutputElementSizesValid(
+				dictionary<int32_t,outputbind *> *binds,
+				uint16_t inquerybindcount) {
+
+	for (listnode<int32_t> *node=binds->getKeys()->getFirst();
+						node; node=node->getNext()) {
+
+		outputbind	*ob=binds->getValue(node->getValue());
+
+		// skip binds past the query's bind count,
+		// and binds with no value array to step
+		if (ob->parameternumber>inquerybindcount ||
+						!ob->parametervalue) {
+			continue;
+		}
+
+		if (SQLR_ParamElementSize(ob->valuetype,ob->bufferlength)<=0) {
+			debugPrintf("  parameter %d has no element size\n",
+						(int)ob->parameternumber);
+			return false;
+		}
+	}
+	return true;
+}
+
+// returns false if any parameter that column-wise stepping would have to step
+// has no element size to step by
 static bool SQLR_ParamElementSizesValid(STMT *stmt) {
 
 	uint16_t	inquerybindcount=stmt->cur->countBindVariables();
@@ -4929,13 +4980,16 @@ static bool SQLR_ParamElementSizesValid(STMT *stmt) {
 			continue;
 		}
 
-		if (SQLR_ParamElementSize(ib)<=0) {
+		if (SQLR_ParamElementSize(ib->valuetype,ib->bufferlength)<=0) {
 			debugPrintf("  parameter %d has no element size\n",
 						(int)ib->parameternumber);
 			return false;
 		}
 	}
-	return true;
+	return SQLR_OutputElementSizesValid(&stmt->outputbinds,
+							inquerybindcount) &&
+		SQLR_OutputElementSizesValid(&stmt->inputoutputbinds,
+							inquerybindcount);
 }
 
 // moves the statement's diagnostic record into a new record, for
@@ -4992,7 +5046,7 @@ static SQLRETURN SQLR_ExecuteParamSets(STMT *stmt, bool rebindinputs) {
 		SQLRETURN	setresult=SQL_ERROR;
 		if (result) {
 			stmt->arrayaffectedrows+=stmt->cur->affectedRows();
-			setresult=SQLR_FetchAllOutputBinds(stmt);
+			setresult=SQLR_FetchAllOutputBinds(stmt,i);
 		} else {
 			debugPrintf("  error\n");
 			SQLR_STMTSetError(stmt,stmt->cur->errorMessage(),
@@ -15338,18 +15392,6 @@ static SQLRETURN SQLR_InputOutputBindParameter(
 	debugPrintf("  bufferlength: %lld\n",(uint64_t)bufferlength);
 	debugPrintf("  strlen_or_ind: %lld\n",(uint64_t)strlen_or_ind);
 
-	// store the output bind for later
-	outputbind	*ob=new outputbind;
-	ob->parameternumber=parameternumber;
-	ob->valuetype=valuetype;
-	ob->parametertype=parametertype;
-	ob->lengthprecision=lengthprecision;
-	ob->parameterscale=parameterscale;
-	ob->parametervalue=parametervalue;
-	ob->bufferlength=bufferlength;
-	ob->strlen_or_ind=strlen_or_ind;
-	stmt->inputoutputbinds.setValue(parameternumber,ob);
-
 	switch (valuetype) {
 		case SQL_C_CHAR:
 		case SQL_C_BIT:
@@ -15568,18 +15610,6 @@ static SQLRETURN SQLR_OutputBindParameter(SQLHSTMT statementhandle,
 	debugPrintf("  bufferlength: %lld\n",(uint64_t)bufferlength);
 	debugPrintf("  strlen_or_ind: %lld\n",(uint64_t)strlen_or_ind);
 
-	// store the output bind for later
-	outputbind	*ob=new outputbind;
-	ob->parameternumber=parameternumber;
-	ob->valuetype=valuetype;
-	ob->parametertype=parametertype;
-	ob->lengthprecision=lengthprecision;
-	ob->parameterscale=parameterscale;
-	ob->parametervalue=parametervalue;
-	ob->bufferlength=bufferlength;
-	ob->strlen_or_ind=strlen_or_ind;
-	stmt->outputbinds.setValue(parameternumber,ob);
-
 	switch (valuetype) {
 		case SQL_C_CHAR:
 		case SQL_C_BIT:
@@ -15677,6 +15707,33 @@ static SQLRETURN SQLR_OutputBindParameter(SQLHSTMT statementhandle,
 	return retval;
 }
 
+// stashes an output or input/output bind in "binds" so each execute can
+// rebind it and copy its value out to the application buffer
+static void SQLR_StashOutputBind(STMT *stmt,
+					dictionary<int32_t,outputbind *> *binds,
+					SQLUSMALLINT parameternumber,
+					SQLSMALLINT valuetype,
+					SQLSMALLINT parametertype,
+					SQLULEN lengthprecision,
+					SQLSMALLINT parameterscale,
+					SQLPOINTER parametervalue,
+					SQLLEN bufferlength,
+					SQLLEN *strlen_or_ind) {
+	outputbind	*ob;
+	if (!binds->getValue(parameternumber,&ob)) {
+		ob=new outputbind;
+		binds->setValue(parameternumber,ob);
+	}
+	ob->parameternumber=parameternumber;
+	ob->valuetype=valuetype;
+	ob->parametertype=parametertype;
+	ob->lengthprecision=lengthprecision;
+	ob->parameterscale=parameterscale;
+	ob->parametervalue=parametervalue;
+	ob->bufferlength=bufferlength;
+	ob->strlen_or_ind=strlen_or_ind;
+}
+
 static SQLRETURN SQLR_SQLBindParameter(SQLHSTMT statementhandle,
 					SQLUSMALLINT parameternumber,
 					SQLSMALLINT inputoutputtype,
@@ -15730,6 +15787,15 @@ static SQLRETURN SQLR_SQLBindParameter(SQLHSTMT statementhandle,
 		case SQL_PARAM_INPUT_OUTPUT:
 			debugPrintf("  inputoutputtype: "
 						"SQL_PARAM_INPUT_OUTPUT\n");
+			// binary input/output binds are handled as output binds
+			SQLR_StashOutputBind(stmt,
+					(valuetype==SQL_C_BINARY)?
+						&stmt->outputbinds:
+						&stmt->inputoutputbinds,
+					parameternumber,valuetype,
+					parametertype,lengthprecision,
+					parameterscale,parametervalue,
+					bufferlength,strlen_or_ind);
 			return SQLR_InputOutputBindParameter(statementhandle,
 							parameternumber,
 							valuetype,
@@ -15742,6 +15808,11 @@ static SQLRETURN SQLR_SQLBindParameter(SQLHSTMT statementhandle,
 		case SQL_PARAM_OUTPUT:
 			debugPrintf("  inputoutputtype: "
 						"SQL_PARAM_OUTPUT\n");
+			SQLR_StashOutputBind(stmt,&stmt->outputbinds,
+					parameternumber,valuetype,
+					parametertype,lengthprecision,
+					parameterscale,parametervalue,
+					bufferlength,strlen_or_ind);
 			return SQLR_OutputBindParameter(statementhandle,
 							parameternumber,
 							valuetype,

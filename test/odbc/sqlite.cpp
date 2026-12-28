@@ -8003,11 +8003,10 @@ int main(int argc, char **argv) {
 	// parameter sets that warn or fail; each set's diagnostic record
 	// stays, in set order, with the set number as its row
 	//
-	// Set 1 warns through an input/output numeric whose 40th fraction
-	// digit is cut (01S07).  The input/output value isn't stepped by
-	// set, and set 1 writes back the cut value, so later sets don't
-	// warn.  A set fails through a stepped input of -2^63, which
-	// abs() overflows.
+	// A set warns through an input/output numeric of 1 at a scale of 40,
+	// whose 40th fraction digit is cut (01S07), and not through 1 at a
+	// scale of 0.  A set fails through an input of -2^63, which abs()
+	// overflows.
 	if (issqlrelay) {
 
 		struct paramsetrecord {
@@ -8017,7 +8016,7 @@ int main(int argc, char **argv) {
 		};
 		struct paramsetcase {
 			const char		*name;
-			SQLSCHAR		scale;
+			SQLSCHAR		scales[3];
 			SQLBIGINT		vals[3];
 			SQLRETURN		result;
 			SQLULEN			processed;
@@ -8027,15 +8026,24 @@ int main(int argc, char **argv) {
 		};
 		paramsetcase	paramsetcases[]={
 			// set 1 warns, sets 2 and 3 don't
-			{ "warning, then success",40,{ 1,2,3 },
+			{ "warning, then success",{ 40,0,0 },{ 1,2,3 },
 				SQL_SUCCESS_WITH_INFO,3,
 				{ SQL_PARAM_SUCCESS_WITH_INFO,
 					SQL_PARAM_SUCCESS,
 					SQL_PARAM_SUCCESS },
 				1,
 				{ { "01S07",1,SQL_COLUMN_NUMBER_UNKNOWN } } },
+			// sets 1 and 2 warn, set 3 doesn't
+			{ "warning, then warning",{ 40,40,0 },{ 1,2,3 },
+				SQL_SUCCESS_WITH_INFO,3,
+				{ SQL_PARAM_SUCCESS_WITH_INFO,
+					SQL_PARAM_SUCCESS_WITH_INFO,
+					SQL_PARAM_SUCCESS },
+				2,
+				{ { "01S07",1,SQL_COLUMN_NUMBER_UNKNOWN },
+				{ "01S07",2,SQL_COLUMN_NUMBER_UNKNOWN } } },
 			// set 1 warns, set 2 fails, set 3 isn't run
-			{ "warning, then error",40,
+			{ "warning, then error",{ 40,0,0 },
 				{ 1,(-9223372036854775807LL-1),3 },
 				SQL_ERROR,2,
 				{ SQL_PARAM_SUCCESS_WITH_INFO,
@@ -8045,7 +8053,7 @@ int main(int argc, char **argv) {
 				{ { "01S07",1,SQL_COLUMN_NUMBER_UNKNOWN },
 				{ "HY000",2,SQL_COLUMN_NUMBER_UNKNOWN } } },
 			// set 1 succeeds, set 2 fails, set 3 isn't run
-			{ "success, then error",0,
+			{ "success, then error",{ 0,0,0 },
 				{ 1,(-9223372036854775807LL-1),3 },
 				SQL_ERROR,2,
 				{ SQL_PARAM_SUCCESS,
@@ -8066,19 +8074,23 @@ int main(int argc, char **argv) {
 					"select :1, abs(:2)",SQL_NTS);
 			assertSuccessStmt(stmt,erg);
 
-			// 1 at the case's scale
-			SQL_NUMERIC_STRUCT	psnum;
-			bytestring::zero(&psnum,sizeof(psnum));
-			psnum.precision=38;
-			psnum.scale=pc->scale;
-			psnum.sign=1;
-			psnum.val[0]=1;
-			SQLLEN	psnumind=sizeof(psnum);
+			// 1 at each set's scale
+			SQL_NUMERIC_STRUCT	psnum[3];
+			SQLLEN			psnumind[3];
+			bytestring::zero(psnum,sizeof(psnum));
+			for (int s=0; s<3; s++) {
+				psnum[s].precision=38;
+				psnum[s].scale=pc->scales[s];
+				psnum[s].sign=1;
+				psnum[s].val[0]=1;
+				psnumind[s]=sizeof(SQL_NUMERIC_STRUCT);
+			}
 			erg=SQLBindParameter(stmt,1,SQL_PARAM_INPUT_OUTPUT,
 						SQL_C_NUMERIC,SQL_NUMERIC,
-						38,pc->scale,
-						(SQLPOINTER)&psnum,
-						sizeof(psnum),&psnumind);
+						38,pc->scales[0],
+						(SQLPOINTER)psnum,
+						sizeof(SQL_NUMERIC_STRUCT),
+						psnumind);
 			assertSuccessStmt(stmt,erg);
 			SQLLEN	psvalsind[3]={0,0,0};
 			erg=SQLBindParameter(stmt,2,SQL_PARAM_INPUT,
@@ -8149,6 +8161,176 @@ int main(int argc, char **argv) {
 			assertEqualStmt(stmt,(int)erg,(int)SQL_NO_DATA);
 			stdoutput.printf("\n");
 		}
+
+		SQLFreeStmt(stmt,SQL_CLOSE);
+		SQLFreeStmt(stmt,SQL_RESET_PARAMS);
+	}
+
+	// input/output parameter arrays, column-wise, row-wise, and row-wise
+	// with a bind offset; each set sends its own element and receives
+	// into its own element
+	//
+	// Parameter 1 is an input/output numeric of 1 at a scale of 40.  It
+	// comes back as 0 at a scale of 37, with its 40th fraction digit cut
+	// (01S07).  So a set warns only if it sends its own element, and an
+	// element changes only if its own set receives into it.  Parameter 2
+	// is an input/output integer, which comes back as it was sent, with
+	// its indicator set to the size of the integer.
+	if (issqlrelay) {
+
+		struct psiorow {
+			SQL_NUMERIC_STRUCT	num;
+			SQLLEN			numind;
+			SQLINTEGER		val;
+			SQLLEN			valind;
+		};
+		const char	*iolayouts[]={
+			"column-wise",
+			"row-wise",
+			"row-wise, with a bind offset"
+		};
+		for (int l=0; l<3; l++) {
+
+			stdoutput.printf("  input/output parameter sets, %s: ",
+								iolayouts[l]);
+			SQLFreeStmt(stmt,SQL_CLOSE);
+			SQLFreeStmt(stmt,SQL_RESET_PARAMS);
+			erg=SQLPrepare(stmt,(SQLCHAR *)"select :1, :2",SQL_NTS);
+			assertSuccessStmt(stmt,erg);
+
+			// column-wise arrays, or rows, the first of which the
+			// bind offset skips
+			SQL_NUMERIC_STRUCT	ionums[3];
+			SQLLEN			ionuminds[3];
+			SQLINTEGER		iovals[3];
+			SQLLEN			iovalinds[3];
+			psiorow			iorows[4];
+			bytestring::zero(iorows,sizeof(iorows));
+
+			// each set's elements
+			SQL_NUMERIC_STRUCT	*ionum[3];
+			SQLLEN			*ionumind[3];
+			SQLINTEGER		*ioval[3];
+			SQLLEN			*iovalind[3];
+			for (int s=0; s<3; s++) {
+				psiorow	*r=&iorows[(l==2)?s+1:s];
+				ionum[s]=(l)?&r->num:&ionums[s];
+				ionumind[s]=(l)?&r->numind:&ionuminds[s];
+				ioval[s]=(l)?&r->val:&iovals[s];
+				iovalind[s]=(l)?&r->valind:&iovalinds[s];
+				bytestring::zero(ionum[s],
+						sizeof(SQL_NUMERIC_STRUCT));
+				ionum[s]->precision=38;
+				ionum[s]->scale=40;
+				ionum[s]->sign=1;
+				ionum[s]->val[0]=1;
+				*ionumind[s]=sizeof(SQL_NUMERIC_STRUCT);
+				*ioval[s]=11*(s+1);
+				*iovalind[s]=0;
+			}
+
+			// bind type and offset
+			SQLULEN	iooffset=sizeof(psiorow);
+			erg=SQLSetStmtAttr(stmt,SQL_ATTR_PARAM_BIND_TYPE,
+					(SQLPOINTER)(uintptr_t)((l)?
+						sizeof(psiorow):
+						SQL_PARAM_BIND_BY_COLUMN),0);
+			assertSuccessStmt(stmt,erg);
+			erg=SQLSetStmtAttr(stmt,SQL_ATTR_PARAM_BIND_OFFSET_PTR,
+					(SQLPOINTER)((l==2)?&iooffset:NULL),
+					SQL_IS_POINTER);
+			assertSuccessStmt(stmt,erg);
+
+			erg=SQLBindParameter(stmt,1,SQL_PARAM_INPUT_OUTPUT,
+					SQL_C_NUMERIC,SQL_NUMERIC,38,40,
+					(SQLPOINTER)((l)?&iorows[0].num:ionums),
+					sizeof(SQL_NUMERIC_STRUCT),
+					(l)?&iorows[0].numind:ionuminds);
+			assertSuccessStmt(stmt,erg);
+			erg=SQLBindParameter(stmt,2,SQL_PARAM_INPUT_OUTPUT,
+					SQL_C_SLONG,SQL_INTEGER,0,0,
+					(SQLPOINTER)((l)?&iorows[0].val:iovals),
+					sizeof(SQLINTEGER),
+					(l)?&iorows[0].valind:iovalinds);
+			assertSuccessStmt(stmt,erg);
+
+			// every set warns
+			paprocessed=0;
+			pastatus[0]=0;
+			pastatus[1]=0;
+			pastatus[2]=0;
+			erg=SQLExecute(stmt);
+			assertEqualStmt(stmt,(int)erg,
+					(int)SQL_SUCCESS_WITH_INFO);
+			assertEqualStmt(stmt,(int)paprocessed,3);
+			for (int s=0; s<3; s++) {
+				assertEqualStmt(stmt,(int)pastatus[s],
+					(int)SQL_PARAM_SUCCESS_WITH_INFO);
+			}
+
+			// every element comes back
+			for (int s=0; s<3; s++) {
+				assertEqualStmt(stmt,(int)ionum[s]->scale,37);
+				assertEqualStmt(stmt,(int)ionum[s]->val[0],0);
+				assertEqualStmt(stmt,(int)*ioval[s],11*(s+1));
+				assertEqualStmt(stmt,(int)*iovalind[s],
+						(int)sizeof(SQLINTEGER));
+			}
+
+			// the row that the bind offset skips is untouched
+			if (l==2) {
+				assertEqualStmt(stmt,
+						(int)iorows[0].num.scale,0);
+				assertEqualStmt(stmt,(int)iorows[0].val,0);
+				assertEqualStmt(stmt,(int)iorows[0].valind,0);
+			}
+
+			stdoutput.printf("\n");
+		}
+
+		// output parameter array, column-wise with no bind offset,
+		// which later sections need too; on sqlite, an output integer
+		// comes back as 0 and an output string as an empty string, with
+		// their indicators set to the size of the integer and to 0
+		stdoutput.printf("  output parameter sets: ");
+		SQLFreeStmt(stmt,SQL_CLOSE);
+		SQLFreeStmt(stmt,SQL_RESET_PARAMS);
+		erg=SQLSetStmtAttr(stmt,SQL_ATTR_PARAM_BIND_TYPE,
+				(SQLPOINTER)(uintptr_t)
+				SQL_PARAM_BIND_BY_COLUMN,0);
+		assertSuccessStmt(stmt,erg);
+		erg=SQLSetStmtAttr(stmt,SQL_ATTR_PARAM_BIND_OFFSET_PTR,
+				(SQLPOINTER)NULL,SQL_IS_POINTER);
+		assertSuccessStmt(stmt,erg);
+		erg=SQLPrepare(stmt,(SQLCHAR *)"select :1, :2",SQL_NTS);
+		assertSuccessStmt(stmt,erg);
+		SQLINTEGER	ovals[3]={7777,7777,7777};
+		SQLLEN		ovalinds[3]={99,99,99};
+		char		ostrs[3][8]={"xxxxxxx","xxxxxxx","xxxxxxx"};
+		SQLLEN		ostrinds[3]={99,99,99};
+		erg=SQLBindParameter(stmt,1,SQL_PARAM_OUTPUT,
+					SQL_C_SLONG,SQL_INTEGER,0,0,
+					(SQLPOINTER)ovals,
+					sizeof(SQLINTEGER),ovalinds);
+		assertSuccessStmt(stmt,erg);
+		erg=SQLBindParameter(stmt,2,SQL_PARAM_OUTPUT,
+					SQL_C_CHAR,SQL_CHAR,8,0,
+					(SQLPOINTER)ostrs,8,ostrinds);
+		assertSuccessStmt(stmt,erg);
+		paprocessed=0;
+		erg=SQLExecute(stmt);
+		assertSuccessStmt(stmt,erg);
+		assertEqualStmt(stmt,(int)paprocessed,3);
+
+		// every element comes back
+		for (int s=0; s<3; s++) {
+			assertEqualStmt(stmt,(int)ovals[s],0);
+			assertEqualStmt(stmt,(int)ovalinds[s],
+						(int)sizeof(SQLINTEGER));
+			assertEqualStmt(stmt,(const char *)ostrs[s],"");
+			assertEqualStmt(stmt,(int)ostrinds[s],0);
+		}
+		stdoutput.printf("\n");
 
 		SQLFreeStmt(stmt,SQL_CLOSE);
 		SQLFreeStmt(stmt,SQL_RESET_PARAMS);
