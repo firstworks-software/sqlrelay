@@ -14402,7 +14402,6 @@ static const char *SQLR_BuildNumeric(STMT *stmt,
 	char	*data=NULL;
 	if (stmt->inputbindstrings.getValue(parameternumber,&data)) {
 		stmt->inputbindstrings.remove(parameternumber);
-		delete[] data;
 	}
 	stmt->inputbindstrings.setValue(parameternumber,string);
 
@@ -14468,7 +14467,6 @@ static const char *SQLR_BuildInterval(STMT *stmt,
 	char	*data=NULL;
 	if (stmt->inputbindstrings.getValue(parameternumber,&data)) {
 		stmt->inputbindstrings.remove(parameternumber);
-		delete[] data;
 	}
 	stmt->inputbindstrings.setValue(parameternumber,string);
 
@@ -14531,7 +14529,6 @@ static const char *SQLR_BuildGuid(STMT *stmt,
 	char	*data=NULL;
 	if (stmt->inputbindstrings.getValue(parameternumber,&data)) {
 		stmt->inputbindstrings.remove(parameternumber);
-		delete[] data;
 	}
 	stmt->inputbindstrings.setValue(parameternumber,string);
 
