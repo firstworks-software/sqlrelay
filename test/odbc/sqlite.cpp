@@ -7098,9 +7098,8 @@ int main(int argc, char **argv) {
 		SQLCHAR		sign;
 		SQLCHAR		val[SQL_MAX_NUMERIC_LEN];
 	};
-	// precision is the digit count of the text without the sign and
-	// the decimal point, leading zeros included, as the input bind
-	// cases above do
+	// precision counts the whole digits, leading zeros dropped but one 0
+	// kept, and the fraction digits, as the input bind cases above do
 	numericfetchcase	numericfetchcases[]={
 		// 123.45
 		{ "123.45",5,2,1,{ 0x39,0x30 } },
@@ -7165,6 +7164,150 @@ int main(int argc, char **argv) {
 			for (int b=0; b<SQL_MAX_NUMERIC_LEN; b++) {
 				assertEqualStmt(stmt,(int)numfetched.val[b],
 					(int)numericfetchcases[i].val[b]);
+			}
+			stdoutput.printf("\n");
+		}
+	}
+
+	// numeric fetch of text that is out of range, has an exponent, or is
+	// not a number
+	struct numericedgecase {
+		const char	*text;
+		SQLRETURN	result;
+		const char	*sqlstate;
+		SQLCHAR		precision;
+		SQLSCHAR	scale;
+		SQLCHAR		sign;
+		SQLCHAR		val[SQL_MAX_NUMERIC_LEN];
+	};
+	// precision counts the whole digits, leading zeros dropped but one 0
+	// kept, and the fraction digits; an exponent gives the precision of
+	// the same value written without one, with "0." before it when it is
+	// below 1; at most 38 digits fit
+	numericedgecase	numericedgecases[]={
+		// spaces around the value and a leading plus
+		{ "  +42  ",SQL_SUCCESS,NULL,2,0,1,{ 0x2a } },
+		// leading zeros count neither for range nor for precision
+		{ "0000000000000000000000000000000000000000042",
+			SQL_SUCCESS,NULL,2,0,1,{ 0x2a } },
+		// 15000000000
+		{ "1.5E+10",SQL_SUCCESS,NULL,11,0,1,
+			{ 0x00,0xd6,0x11,0x7e,0x03 } },
+		{ "1.5e+10",SQL_SUCCESS,NULL,11,0,1,
+			{ 0x00,0xd6,0x11,0x7e,0x03 } },
+		// 0.0015
+		{ "1.5E-3",SQL_SUCCESS,NULL,5,4,1,{ 0x0f } },
+		// -12.5
+		{ "-1.25E+1",SQL_SUCCESS,NULL,3,1,0,{ 0x7d } },
+		// 38 nines, the largest value
+		{ "99999999999999999999999999999999999999",
+			SQL_SUCCESS,NULL,38,0,1,
+			{ 0xff,0xff,0xff,0xff,0x3f,0x22,0x8a,0x09,
+				0x7a,0xc4,0x86,0x5a,0xa8,0x4c,0x3b,0x4b } },
+		// 10^37
+		{ "1E+37",SQL_SUCCESS,NULL,38,0,1,
+			{ 0x00,0x00,0x00,0x00,0xa0,0x36,0xf4,0x00,
+				0xd9,0x46,0xda,0xd5,0x10,0xee,0x85,0x07 } },
+		// fractional zeros that do not fit are dropped with no warning,
+		// leaving 1.0000000000000000000000000000000000000
+		{ "1.0000000000000000000000000000000000000000",
+			SQL_SUCCESS,NULL,38,37,1,
+			{ 0x00,0x00,0x00,0x00,0xa0,0x36,0xf4,0x00,
+				0xd9,0x46,0xda,0xd5,0x10,0xee,0x85,0x07 } },
+		// other fractional digits that do not fit are dropped with
+		// 01S07, leaving 123456789012345678901234567890.12345678
+		{ "123456789012345678901234567890.123456789012345",
+			SQL_SUCCESS_WITH_INFO,"01S07",38,8,1,
+			{ 0x4e,0xf3,0x38,0xde,0x50,0x90,0x49,0xc4,
+				0x13,0x33,0x02,0xf0,0xf6,0xb0,0x49,0x09 } },
+		// 0. and 37 zeros, the 1 is dropped
+		{ "1E-127",SQL_SUCCESS_WITH_INFO,"01S07",38,37,1,{ 0x00 } },
+		{ "1E-128",SQL_SUCCESS_WITH_INFO,"01S07",38,37,1,{ 0x00 } },
+		// 0. and 37 zeros, only zeros are dropped
+		{ "0E-40",SQL_SUCCESS,NULL,38,37,1,{ 0x00 } },
+		{ "0.0E-50",SQL_SUCCESS,NULL,38,37,1,{ 0x00 } },
+		// whole digits that do not fit
+		{ "999999999999999999999999999999999999999",
+			SQL_ERROR,"22003" },
+		{ "1E+38",SQL_ERROR,"22003" },
+		// 2^128-1 and 2^128
+		{ "340282366920938463463374607431768211455",
+			SQL_ERROR,"22003" },
+		{ "340282366920938463463374607431768211456",
+			SQL_ERROR,"22003" },
+		{ "1234567890123456789012345678901234567890",
+			SQL_ERROR,"22003" },
+		{ "1E+50",SQL_ERROR,"22003" },
+		// not a numeric literal
+		{ "abc",SQL_ERROR,"22018" },
+		{ "12abc",SQL_ERROR,"22018" },
+		{ "1.2.3",SQL_ERROR,"22018" },
+		{ "4 2",SQL_ERROR,"22018" },
+		{ "--5",SQL_ERROR,"22018" },
+		{ "1E",SQL_ERROR,"22018" },
+		{ ".",SQL_ERROR,"22018" }
+	};
+	for (size_t i=0;
+		i<sizeof(numericedgecases)/sizeof(numericedgecases[0]);
+		i++) {
+
+		// fetch by SQLBindCol, then by SQLGetData
+		for (int bound=1; bound>=0; bound--) {
+			stdoutput.printf("  %s (%s): ",
+					numericedgecases[i].text,
+					(bound)?"SQLBindCol":"SQLGetData");
+			SQLFreeStmt(stmt,SQL_CLOSE);
+			SQLFreeStmt(stmt,SQL_UNBIND);
+			SQLFreeStmt(stmt,SQL_RESET_PARAMS);
+			stringbuffer	query;
+			query.append("select '");
+			query.append(numericedgecases[i].text);
+			query.append("'");
+			erg=SQLExecDirect(stmt,
+					(SQLCHAR *)query.getString(),SQL_NTS);
+			assertSuccessStmt(stmt,erg);
+
+			SQL_NUMERIC_STRUCT	numfetched;
+			bytestring::set(&numfetched,0xaa,sizeof(numfetched));
+			SQLLEN	numfetchedind=0;
+			if (bound) {
+				erg=SQLBindCol(stmt,1,SQL_C_NUMERIC,
+						&numfetched,
+						sizeof(numfetched),
+						&numfetchedind);
+				assertSuccessStmt(stmt,erg);
+				erg=SQLFetch(stmt);
+			} else {
+				erg=SQLFetch(stmt);
+				assertSuccessStmt(stmt,erg);
+				erg=SQLGetData(stmt,1,SQL_C_NUMERIC,
+						&numfetched,
+						sizeof(numfetched),
+						&numfetchedind);
+			}
+			assertEqualStmt(stmt,(int)erg,
+					(int)numericedgecases[i].result);
+			if (numericedgecases[i].sqlstate) {
+				assertSqlStateStmt(stmt,
+					numericedgecases[i].sqlstate);
+			}
+
+			// the struct is undefined after an error
+			if (numericedgecases[i].result!=SQL_ERROR) {
+				assertEqualStmt(stmt,
+					(int)numfetched.precision,
+					(int)numericedgecases[i].precision);
+				assertEqualStmt(stmt,
+					(int)numfetched.scale,
+					(int)numericedgecases[i].scale);
+				assertEqualStmt(stmt,
+					(int)numfetched.sign,
+					(int)numericedgecases[i].sign);
+				for (int b=0; b<SQL_MAX_NUMERIC_LEN; b++) {
+					assertEqualStmt(stmt,
+					(int)numfetched.val[b],
+					(int)numericedgecases[i].val[b]);
+				}
 			}
 			stdoutput.printf("\n");
 		}

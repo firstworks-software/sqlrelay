@@ -3413,8 +3413,10 @@ SQLRETURN SQL_API SQLError(SQLHENV environmenthandle,
 	return SQL_INVALID_HANDLE;
 }
 
-static void SQLR_ParseNumeric(SQL_NUMERIC_STRUCT *ns,
-				const char *value, uint32_t valuesize) {
+static SQLRETURN SQLR_ParseNumeric(STMT *stmt,
+					SQL_NUMERIC_STRUCT *ns,
+					const char *value,
+					uint32_t valuesize) {
 	debugFunction();
 
 	// The value is an unsigned, little-endian, scaled integer of
@@ -3428,30 +3430,126 @@ static void SQLR_ParseNumeric(SQL_NUMERIC_STRUCT *ns,
 	// sign 1 is positive, 0 is negative
 	ns->sign=1;
 
-	// precision counts every digit, scale the digits after the decimal
-	bool	decimal=false;
-	for (uint32_t i=0; value && i<valuesize && value[i]; i++) {
-		char	c=value[i];
-		if (c=='-' && !ns->precision && !decimal) {
-			ns->sign=0;
-		} else if (c=='.') {
-			decimal=true;
-		} else if (character::isDigit(c)) {
+	// NULL is not parsed
+	if (!value) {
+		return SQL_SUCCESS;
+	}
 
-			// val=val*10+digit
-			uint16_t	carry=c-'0';
-			for (uint8_t j=0; j<SQL_MAX_NUMERIC_LEN; j++) {
-				uint16_t	current=ns->val[j]*10+carry;
-				ns->val[j]=current&0xff;
-				carry=current>>8;
-			}
+	// skip blanks around the value
+	uint32_t	end=0;
+	while (end<valuesize && value[end]) {
+		end++;
+	}
+	while (end && character::isWhitespace(value[end-1])) {
+		end--;
+	}
+	uint32_t	i=0;
+	while (i<end && character::isWhitespace(value[i])) {
+		i++;
+	}
 
-			ns->precision++;
-			if (decimal) {
-				ns->scale++;
+	// sign
+	if (i<end && (value[i]=='-' || value[i]=='+')) {
+		ns->sign=(value[i]=='+');
+		i++;
+	}
+
+	// digits, with an optional decimal point
+	uint32_t	first=i;
+	int64_t		digits=0;
+	int64_t		wholedigits=-1;
+	int64_t		firstnonzero=-1;
+	int64_t		lastnonzero=-1;
+	for (; i<end; i++) {
+		if (character::isDigit(value[i])) {
+			if (value[i]!='0') {
+				if (firstnonzero==-1) {
+					firstnonzero=digits;
+				}
+				lastnonzero=digits;
 			}
+			digits++;
+		} else if (value[i]=='.' && wholedigits==-1) {
+			wholedigits=digits;
+		} else {
+			break;
 		}
 	}
+	bool	decimal=(wholedigits!=-1);
+	if (!decimal) {
+		wholedigits=digits;
+	}
+
+	// exponent
+	bool	valid=(digits>0);
+	int64_t	exponent=0;
+	if (valid && i<end && (value[i]=='E' || value[i]=='e')) {
+		i++;
+		bool	negative=false;
+		if (i<end && (value[i]=='-' || value[i]=='+')) {
+			negative=(value[i]=='-');
+			i++;
+		}
+		valid=(i<end);
+		for (; i<end && character::isDigit(value[i]); i++) {
+			// a larger exponent gives the same result
+			if (exponent<=999999999) {
+				exponent=exponent*10+(value[i]-'0');
+			}
+		}
+		if (negative) {
+			exponent=-exponent;
+		}
+	}
+	if (!valid || i!=end) {
+		SQLR_STMTSetError(stmt,
+			"Invalid character value for cast specification",
+			0,"22018");
+		return SQL_ERROR;
+	}
+
+	// whole digits, leading zeros dropped, at most 38 of them
+	int64_t	point=wholedigits+exponent;
+	int64_t	whole=(firstnonzero!=-1 && firstnonzero<point)?
+						point-firstnonzero:0;
+	if (whole>38) {
+		SQLR_STMTSetError(stmt,"Numeric value out of range",0,"22003");
+		return SQL_ERROR;
+	}
+
+	// fraction digits, cut from the right to 38 digits in all,
+	// where a zero whole part counts as one digit
+	int64_t	precision=(whole)?whole:1;
+	int64_t	fraction=(digits>point)?digits-point:0;
+	bool	cut=false;
+	if (precision+fraction>38) {
+		fraction=38-precision;
+		cut=(lastnonzero!=-1 && lastnonzero>=point+fraction);
+	}
+	ns->precision=(SQLCHAR)(precision+fraction);
+	ns->scale=(SQLSCHAR)fraction;
+
+	// val=val*10+digit, with zeros where the exponent moved the point
+	// past the digits
+	for (int64_t d=point-whole; d<point+fraction; d++) {
+		uint16_t	carry=0;
+		if (d>=0 && d<digits) {
+			// skip the decimal point
+			int64_t	pos=first+d+((decimal && d>=wholedigits)?1:0);
+			carry=value[pos]-'0';
+		}
+		for (uint8_t j=0; j<SQL_MAX_NUMERIC_LEN; j++) {
+			uint16_t	current=ns->val[j]*10+carry;
+			ns->val[j]=current&0xff;
+			carry=current>>8;
+		}
+	}
+
+	if (cut) {
+		SQLR_STMTSetError(stmt,"Fractional truncation",0,"01S07");
+		return SQL_SUCCESS_WITH_INFO;
+	}
+	return SQL_SUCCESS;
 }
 
 static void SQLR_ParseInterval(SQL_INTERVAL_STRUCT *is,
@@ -3632,10 +3730,12 @@ static SQLLEN SQLR_FixedTypeSize(SQLSMALLINT valuetype) {
 	}
 }
 
-static void SQLR_FetchOutputBinds(SQLHSTMT statementhandle) {
+static SQLRETURN SQLR_FetchOutputBinds(SQLHSTMT statementhandle) {
 	debugFunction();
 
 	STMT	*stmt=(STMT *)statementhandle;
+
+	SQLRETURN	retval=SQL_SUCCESS;
 
 	for (listnode<int32_t> *node=
 				stmt->outputbinds.getKeys()->getFirst();
@@ -3774,14 +3874,24 @@ static void SQLR_FetchOutputBinds(SQLHSTMT statementhandle) {
 								parametername);
 				break;
 			case SQL_C_NUMERIC:
+				{
 				debugPrintf("  valuetype: SQL_C_NUMERIC\n");
-				SQLR_ParseNumeric(
+				SQLRETURN	numericresult;
+				numericresult=SQLR_ParseNumeric(stmt,
 					(SQL_NUMERIC_STRUCT *)
 							ob->parametervalue,
 					stmt->cur->getOutputBindString(
 							parametername),
 					stmt->cur->getOutputBindLength(
 							parametername));
+				if (numericresult==SQL_ERROR) {
+					delete[] parametername;
+					return SQL_ERROR;
+				}
+				if (numericresult==SQL_SUCCESS_WITH_INFO) {
+					retval=SQL_SUCCESS_WITH_INFO;
+				}
+				}
 				break;
 			case SQL_C_DATE:
 			case SQL_C_TYPE_DATE:
@@ -4002,12 +4112,15 @@ static void SQLR_FetchOutputBinds(SQLHSTMT statementhandle) {
 		// clean up
 		delete[] parametername;
 	}
+	return retval;
 }
 
-static void SQLR_FetchInputOutputBinds(SQLHSTMT statementhandle) {
+static SQLRETURN SQLR_FetchInputOutputBinds(SQLHSTMT statementhandle) {
 	debugFunction();
 
 	STMT	*stmt=(STMT *)statementhandle;
+
+	SQLRETURN	retval=SQL_SUCCESS;
 
 	for (listnode<int32_t> *node=
 				stmt->inputoutputbinds.getKeys()->getFirst();
@@ -4142,14 +4255,24 @@ static void SQLR_FetchInputOutputBinds(SQLHSTMT statementhandle) {
 								parametername);
 				break;
 			case SQL_C_NUMERIC:
+				{
 				debugPrintf("  valuetype: SQL_C_NUMERIC\n");
-				SQLR_ParseNumeric(
+				SQLRETURN	numericresult;
+				numericresult=SQLR_ParseNumeric(stmt,
 					(SQL_NUMERIC_STRUCT *)
 							ob->parametervalue,
 					stmt->cur->getInputOutputBindString(
 								parametername),
 					stmt->cur->getInputOutputBindLength(
 								parametername));
+				if (numericresult==SQL_ERROR) {
+					delete[] parametername;
+					return SQL_ERROR;
+				}
+				if (numericresult==SQL_SUCCESS_WITH_INFO) {
+					retval=SQL_SUCCESS_WITH_INFO;
+				}
+				}
 				break;
 			case SQL_C_DATE:
 			case SQL_C_TYPE_DATE:
@@ -4355,6 +4478,18 @@ static void SQLR_FetchInputOutputBinds(SQLHSTMT statementhandle) {
 		// clean up
 		delete[] parametername;
 	}
+	return retval;
+}
+
+static SQLRETURN SQLR_FetchAllOutputBinds(STMT *stmt) {
+	debugFunction();
+
+	SQLRETURN	retval=SQLR_FetchOutputBinds(stmt);
+	if (retval==SQL_ERROR) {
+		return retval;
+	}
+	SQLRETURN	ioretval=SQLR_FetchInputOutputBinds(stmt);
+	return (ioretval==SQL_SUCCESS)?retval:ioretval;
 }
 
 static bool SQLR_KeywordAt(const SQLCHAR *text, uint32_t length,
@@ -4811,22 +4946,40 @@ static SQLRETURN SQLR_ExecuteParamSets(STMT *stmt, bool rebindinputs) {
 		stmt->executed=true;
 		stmt->nodata=false;
 
-		// handle error
-		if (!result) {
+		// get the output values, or the error
+		SQLRETURN	setresult=SQL_ERROR;
+		if (result) {
+			stmt->arrayaffectedrows+=stmt->cur->affectedRows();
+			setresult=SQLR_FetchAllOutputBinds(stmt);
+		} else {
 			debugPrintf("  error\n");
-			#if (ODBCVER >= 0x0300)
-			if (stmt->paramstatusptr) {
-				stmt->paramstatusptr[i]=SQL_PARAM_ERROR;
-			}
-			#endif
 			SQLR_STMTSetError(stmt,stmt->cur->errorMessage(),
 						stmt->cur->errorNumber(),
 						stmt->cur->errorSqlState());
-			retval=SQL_ERROR;
+		}
 
-			// the failed set counts as processed, otherwise
-			// the app never looks at its status entry
-			processed=i+1;
+		// set this set's status
+		#if (ODBCVER >= 0x0300)
+		if (stmt->paramstatusptr) {
+			stmt->paramstatusptr[i]=
+				(setresult==SQL_ERROR)?SQL_PARAM_ERROR:
+				(setresult==SQL_SUCCESS_WITH_INFO)?
+						SQL_PARAM_SUCCESS_WITH_INFO:
+						SQL_PARAM_SUCCESS;
+		}
+		#endif
+
+		// a failed set counts as processed too, otherwise
+		// the app never looks at its status entry
+		processed++;
+
+		if (setresult==SQL_SUCCESS_WITH_INFO) {
+			retval=SQL_SUCCESS_WITH_INFO;
+		}
+
+		// handle error
+		if (setresult==SQL_ERROR) {
+			retval=SQL_ERROR;
 
 			// flag the sets that were never attempted
 			#if (ODBCVER >= 0x0300)
@@ -4840,19 +4993,6 @@ static SQLRETURN SQLR_ExecuteParamSets(STMT *stmt, bool rebindinputs) {
 			#endif
 			break;
 		}
-
-		// handle success
-		#if (ODBCVER >= 0x0300)
-		if (stmt->paramstatusptr) {
-			stmt->paramstatusptr[i]=SQL_PARAM_SUCCESS;
-		}
-		#endif
-
-		stmt->arrayaffectedrows+=stmt->cur->affectedRows();
-		processed++;
-
-		SQLR_FetchOutputBinds(stmt);
-		SQLR_FetchInputOutputBinds(stmt);
 	}
 
 	// set the number of sets of input binds that were processed
@@ -4929,9 +5069,7 @@ static SQLRETURN SQLR_SQLExecDirect(SQLHSTMT statementhandle,
 	// handle success
 	if (result) {
 		debugPrintf("  success\n");
-		SQLR_FetchOutputBinds(stmt);
-		SQLR_FetchInputOutputBinds(stmt);
-		return SQL_SUCCESS;
+		return SQLR_FetchAllOutputBinds(stmt);
 	}
 
 	// handle error
@@ -5014,9 +5152,7 @@ static SQLRETURN SQLR_SQLExecute(SQLHSTMT statementhandle,
 			*(stmt->paramsprocessed)=1;
 		}
 
-		SQLR_FetchOutputBinds(stmt);
-		SQLR_FetchInputOutputBinds(stmt);
-		return SQL_SUCCESS;
+		return SQLR_FetchAllOutputBinds(stmt);
 	}
 
 	// handle error
@@ -5117,6 +5253,8 @@ static SQLRETURN SQLR_Fetch(SQLHSTMT statementhandle,
 	stmt->currentstartrow=stmt->currentfetchrow;
 
 	// update column binds (if we have any)
+	uint64_t	errorrows=0;
+	uint64_t	inforows=0;
 	if (stmt->fieldlist.getCount()) {
 
 		for (uint64_t row=0; row<rowsfetched; row++) {
@@ -5125,6 +5263,7 @@ static SQLRETURN SQLR_Fetch(SQLHSTMT statementhandle,
 			// of rows that we just fetched
 			SQLR_SQLSetPos(statementhandle,row+1,SQL_POSITION,0);
 
+			SQLRETURN	rowresult=SQL_SUCCESS;
 			for (uint32_t index=0; index<colcount; index++) {
 
 				// get the bound field, if this
@@ -5158,13 +5297,37 @@ static SQLRETURN SQLR_Fetch(SQLHSTMT statementhandle,
 						targetvalue,
 						field->bufferlength,
 						strlen_or_ind);
-				if (getdataresult!=SQL_SUCCESS &&
-					getdataresult!=SQL_SUCCESS_WITH_INFO &&
-					getdataresult!=SQL_NO_DATA) {
-					return getdataresult;
+				if (getdataresult==SQL_SUCCESS_WITH_INFO) {
+					rowresult=SQL_SUCCESS_WITH_INFO;
+				} else if (getdataresult!=SQL_SUCCESS &&
+						getdataresult!=SQL_NO_DATA) {
+					rowresult=SQL_ERROR;
+					break;
+				}
+			}
+
+			// set the row's status, a failed row
+			// doesn't stop the rest of the rowset
+			if (rowresult==SQL_ERROR) {
+				errorrows++;
+				if (rgfrowstatus) {
+					rgfrowstatus[row]=SQL_ROW_ERROR;
+				}
+			} else if (rowresult==SQL_SUCCESS_WITH_INFO) {
+				inforows++;
+				if (rgfrowstatus) {
+					rgfrowstatus[row]=
+						SQL_ROW_SUCCESS_WITH_INFO;
 				}
 			}
 		}
+	}
+
+	// the fetch fails only if every row failed
+	if (errorrows && errorrows==rowsfetched) {
+		fetchresult=SQL_ERROR;
+	} else if (errorrows || inforows) {
+		fetchresult=SQL_SUCCESS_WITH_INFO;
 	}
 
 	// update the "fetch row"
@@ -5899,8 +6062,9 @@ static SQLRETURN SQLR_SQLGetData(SQLHSTMT statementhandle,
 	}
 
 	// get the field data
-	bool	trunc=false;
-	bool	nodata=false;
+	bool		trunc=false;
+	bool		nodata=false;
+	SQLRETURN	numericresult=SQL_SUCCESS;
 	switch (targettype) {
 		case SQL_C_CHAR:
 		#ifdef SQL_C_WCHAR
@@ -6162,9 +6326,13 @@ static SQLRETURN SQLR_SQLGetData(SQLHSTMT statementhandle,
 		case SQL_C_NUMERIC:
 			debugPrintf("  targettype: SQL_C_NUMERIC\n");
 			if (targetvalue) {
-				SQLR_ParseNumeric(
+				numericresult=SQLR_ParseNumeric(stmt,
 					(SQL_NUMERIC_STRUCT *)targetvalue,
 					field,fieldlength);
+				if (numericresult==SQL_ERROR) {
+					debugPrintf("  returning SQL_ERROR\n");
+					return SQL_ERROR;
+				}
 			}
 			break;
 		case SQL_C_GUID:
@@ -6225,6 +6393,10 @@ static SQLRETURN SQLR_SQLGetData(SQLHSTMT statementhandle,
 		debugPrintf("  returning SQL_SUCCESS_WITH_INFO\n");
 		SQLR_STMTSetError(stmt,
 			"String data, right truncation",0,"01004");
+		return SQL_SUCCESS_WITH_INFO;
+	}
+	if (numericresult==SQL_SUCCESS_WITH_INFO) {
+		debugPrintf("  returning SQL_SUCCESS_WITH_INFO\n");
 		return SQL_SUCCESS_WITH_INFO;
 	}
 	if (nodata) {
