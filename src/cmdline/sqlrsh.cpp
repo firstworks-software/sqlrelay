@@ -5366,15 +5366,12 @@ bool sqlrsh::outputbind(sqlrcursor *sqlrcur,
 	bool	predefined=false;
 	if (partcount>2 && !charstring::compare(parts[0],"outputbind")) {
 
-		// if the bind variable is already defined, clear it...
-		sqlrshbindvalue	*bv=NULL;
-		predefined=env->outputbinds.getValue(parts[1],&bv);
-		if (predefined) {
-			deleteBindValue(bv);
-		}
+		// get the old definition, if there is one
+		sqlrshbindvalue	*oldbv=NULL;
+		predefined=env->outputbinds.getValue(parts[1],&oldbv);
 
 		// define the variable
-		bv=new sqlrshbindvalue;
+		sqlrshbindvalue	*bv=new sqlrshbindvalue;
 
 		if (!charstring::compareIgnoringCase(
 						parts[2],"string") &&
@@ -5433,13 +5430,14 @@ bool sqlrsh::outputbind(sqlrcursor *sqlrcur,
 			sane=false;
 		}
 
-		// put the bind variable in the list
+		// put the bind variable in the list, replacing the old one
 		// (the list keeps the name it already has, so a redefinition
 		// passes that name)
 		if (sane) {
 			if (predefined) {
 				env->outputbinds.setValue(
 					env->outputbinds.getKey(parts[1]),bv);
+				deleteBindValue(oldbv);
 			} else {
 				env->outputbinds.setValue(parts[1],bv);
 			}
@@ -5505,15 +5503,12 @@ bool sqlrsh::inputoutputbind(sqlrcursor *sqlrcur,
 	bool	predefined=false;
 	if (partcount>=5 && !charstring::compare(parts[0],"inputoutputbind")) {
 
-		// if the bind variable is already defined, clear it...
-		sqlrshbindvalue	*bv=NULL;
-		predefined=env->inputoutputbinds.getValue(parts[1],&bv);
-		if (predefined) {
-			deleteBindValue(bv);
-		}
+		// get the old definition, if there is one
+		sqlrshbindvalue	*oldbv=NULL;
+		predefined=env->inputoutputbinds.getValue(parts[1],&oldbv);
 
 		// define the variable
-		bv=new sqlrshbindvalue;
+		sqlrshbindvalue	*bv=new sqlrshbindvalue;
 
 		if (!charstring::compareIgnoringCase(
 						parts[2],"string") &&
@@ -5576,7 +5571,7 @@ bool sqlrsh::inputoutputbind(sqlrcursor *sqlrcur,
 			sane=false;
 		}
 
-		// put the bind variable in the list
+		// put the bind variable in the list, replacing the old one
 		// (the list keeps the name it already has, so a redefinition
 		// passes that name)
 		if (sane) {
@@ -5584,6 +5579,7 @@ bool sqlrsh::inputoutputbind(sqlrcursor *sqlrcur,
 				env->inputoutputbinds.setValue(
 					env->inputoutputbinds.getKey(
 								parts[1]),bv);
+				deleteBindValue(oldbv);
 			} else {
 				env->inputoutputbinds.setValue(parts[1],bv);
 			}
