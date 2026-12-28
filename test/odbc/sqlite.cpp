@@ -7089,6 +7089,90 @@ int main(int argc, char **argv) {
 
 
 
+	// numeric fetch
+	stdoutput.printf("NUMERIC FETCH: \n");
+	struct numericfetchcase {
+		const char	*text;
+		SQLCHAR		precision;
+		SQLSCHAR	scale;
+		SQLCHAR		sign;
+		SQLCHAR		val[SQL_MAX_NUMERIC_LEN];
+	};
+	// precision is the digit count of the text without the sign and
+	// the decimal point, leading zeros included, as the input bind
+	// cases above do
+	numericfetchcase	numericfetchcases[]={
+		// 123.45
+		{ "123.45",5,2,1,{ 0x39,0x30 } },
+		// -123.45
+		{ "-123.45",5,2,0,{ 0x39,0x30 } },
+		// 0.05
+		{ "0.05",3,2,1,{ 0x05 } },
+		// 42
+		{ "42",2,0,1,{ 0x2a } },
+		// 12345678901234567890123, uses the high val bytes
+		{ "12345678901234567890123",23,0,1,
+			{ 0xcb,0x44,0x42,0x71,0x76,0x4e,0xb6,0x42,
+				0x9d,0x02 } }
+	};
+	for (size_t i=0;
+		i<sizeof(numericfetchcases)/sizeof(numericfetchcases[0]);
+		i++) {
+
+		// fetch by SQLBindCol, then by SQLGetData
+		for (int bound=1; bound>=0; bound--) {
+			stdoutput.printf("  %s (%s): ",
+					numericfetchcases[i].text,
+					(bound)?"SQLBindCol":"SQLGetData");
+			SQLFreeStmt(stmt,SQL_CLOSE);
+			SQLFreeStmt(stmt,SQL_UNBIND);
+			SQLFreeStmt(stmt,SQL_RESET_PARAMS);
+			stringbuffer	query;
+			query.append("select '");
+			query.append(numericfetchcases[i].text);
+			query.append("'");
+			erg=SQLExecDirect(stmt,
+					(SQLCHAR *)query.getString(),SQL_NTS);
+			assertSuccessStmt(stmt,erg);
+
+			// start with a value no fetch should leave as is
+			SQL_NUMERIC_STRUCT	numfetched;
+			bytestring::set(&numfetched,0xaa,sizeof(numfetched));
+			SQLLEN	numfetchedind=0;
+			if (bound) {
+				erg=SQLBindCol(stmt,1,SQL_C_NUMERIC,
+						&numfetched,
+						sizeof(numfetched),
+						&numfetchedind);
+				assertSuccessStmt(stmt,erg);
+				erg=SQLFetch(stmt);
+				assertSuccessStmt(stmt,erg);
+			} else {
+				erg=SQLFetch(stmt);
+				assertSuccessStmt(stmt,erg);
+				erg=SQLGetData(stmt,1,SQL_C_NUMERIC,
+						&numfetched,
+						sizeof(numfetched),
+						&numfetchedind);
+				assertSuccessStmt(stmt,erg);
+			}
+			assertEqualStmt(stmt,(int)numfetched.precision,
+					(int)numericfetchcases[i].precision);
+			assertEqualStmt(stmt,(int)numfetched.scale,
+					(int)numericfetchcases[i].scale);
+			assertEqualStmt(stmt,(int)numfetched.sign,
+					(int)numericfetchcases[i].sign);
+			for (int b=0; b<SQL_MAX_NUMERIC_LEN; b++) {
+				assertEqualStmt(stmt,(int)numfetched.val[b],
+					(int)numericfetchcases[i].val[b]);
+			}
+			stdoutput.printf("\n");
+		}
+	}
+	stdoutput.printf("\n");
+
+
+
 	// guid input bind
 	stdoutput.printf("GUID INPUT BIND: \n");
 	struct guidcase {

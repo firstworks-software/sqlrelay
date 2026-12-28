@@ -3417,44 +3417,40 @@ static void SQLR_ParseNumeric(SQL_NUMERIC_STRUCT *ns,
 				const char *value, uint32_t valuesize) {
 	debugFunction();
 
-	// find the negative sign and decimal, if there are any
-	const char	*negative=charstring::findFirst(value,'-');
-	const char	*decimal=charstring::findFirst(value,'.');
+	// The value is an unsigned, little-endian, scaled integer of
+	// SQL_MAX_NUMERIC_LEN bytes, so 10.001 with a scale of 4 is 100010,
+	// or "AA 86 01 00 ... 00".  It can be wider than 64 bits, so each
+	// digit is added to the whole array, in base 256.
+	bytestring::zero(ns->val,SQL_MAX_NUMERIC_LEN);
+	ns->precision=0;
+	ns->scale=0;
 
-	ns->precision=valuesize-((negative!=NULL)?1:0)-((decimal!=NULL)?1:0);
-	ns->scale=(value+valuesize)-decimal;
+	// sign 1 is positive, 0 is negative
+	ns->sign=1;
 
-	// 1=positive, 0=negative
-	ns->sign=(negative==NULL);
+	// precision counts every digit, scale the digits after the decimal
+	bool	decimal=false;
+	for (uint32_t i=0; value && i<valuesize && value[i]; i++) {
+		char	c=value[i];
+		if (c=='-' && !ns->precision && !decimal) {
+			ns->sign=0;
+		} else if (c=='.') {
+			decimal=true;
+		} else if (character::isDigit(c)) {
 
-	//  A number is stored in the val field of the SQL_NUMERIC_STRUCT
-	//  structure as a scaled integer, in little endian mode (the leftmost
-	//  byte being the least-significant byte). For example, the number
-	//  10.001 base 10, with a scale of 4, is scaled to an integer of
-	//  100010. Because this is 186AA in hexadecimal format, the value in
-	//  SQL_NUMERIC_STRUCT would be "AA 86 01 00 00 ... 00", with the number
-	//  of bytes defined by the SQL_MAX_NUMERIC_LEN #define...
+			// val=val*10+digit
+			uint16_t	carry=c-'0';
+			for (uint8_t j=0; j<SQL_MAX_NUMERIC_LEN; j++) {
+				uint16_t	current=ns->val[j]*10+carry;
+				ns->val[j]=current&0xff;
+				carry=current>>8;
+			}
 
-	// Get the number as a positive integer by skipping negative signs and
-	// decimals.  It should be OK to convert it to a 64-bit integer as
-	// SQL_MAX_NUMERIC_LEN should be 16 or less.
-	char		*newnumber=new char[valuesize+1];
-	const char	*ptr=value;
-	uint32_t	index=0;
-	for (; *ptr && index<valuesize; index++) {
-		if (*ptr=='-' || *ptr=='.') {
-			ptr++;
+			ns->precision++;
+			if (decimal) {
+				ns->scale++;
+			}
 		}
-		newnumber[index]=*ptr;
-	}
-	newnumber[index]='\0';
-	int64_t	newinteger=charstring::convertToInteger(newnumber);
-	delete[] newnumber;
-	
-	// convert to hex, LSB first
-	for (uint8_t i=0; i<SQL_MAX_NUMERIC_LEN; i++) {
-		ns->val[i]=newinteger%16;
-		newinteger=newinteger/16;
 	}
 }
 
